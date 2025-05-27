@@ -1,17 +1,17 @@
 import open3d as o3d
 import laspy
 import numpy as np
+import matplotlib.pyplot as plt
 
 class PointCloudOps:
 
     @staticmethod
-    def view_pointcloud(data_path = ""):
+    def view_pointcloud():
         print("Load a ply point cloud, print it, and render it")
 
         sample_ply_data = o3d.data.PLYPointCloud()
-        #pcd = o3d.io.read_point_cloud(sample_ply_data.path)
+        pcd = o3d.io.read_point_cloud(sample_ply_data.path)
 
-        pcd = o3d.io.read_point_cloud(data_path)
         o3d.visualization.draw_geometries([pcd],
                                           zoom=0.3412,
                                           front=[0.4257, -0.2125, -0.8795],
@@ -19,17 +19,63 @@ class PointCloudOps:
                                           up=[-0.0694, -0.9768, 0.2024])
 
     @staticmethod
-    def create_viewer(points: np.ndarray):
-        # Define the point cloud
-        pcd = o3d.geometry.PointCloud()
-        pcd.points = o3d.utility.Vector3dVector(points[:, :3])
-        pcd.colors = o3d.utility.Vector3dVector(points[:, 3:6] / 255)
+    def display_point_cloud(data_path, show_classes=True):
 
-        # Visualize the point cloud and save the image
-        vis = o3d.visualization.VisualizerWithKeyCallback()
-        vis.create_window(visible=True, width=1000, height=700)
+        las = laspy.read(data_path)
+        points = np.vstack((las.x, las.y, las.z)).T
+
+        # Color logic (same as yours)
+        if hasattr(las, 'red') and hasattr(las, 'green') and hasattr(las, 'blue'):
+            colors_raw = np.vstack((las.red, las.green, las.blue)).T.astype(np.float32)
+            max_val = np.max(colors_raw)
+            divisor = 65535.0 if max_val > 255 else 255.0
+            colors_scaled = np.clip(colors_raw / divisor, 0.0, 1.0)
+        else:
+            print("⚠️ LAS file contains no RGB information. Assigning default gray.")
+            colors_scaled = np.ones_like(points) * 0.5
+
+        if show_classes and hasattr(las, "segment_id"):
+            seg_ids = las.segment_id
+            unique_ids = np.unique(seg_ids)
+            cmap = plt.get_cmap('tab20')
+            id_to_color = {uid: cmap(i % 20)[:3] for i, uid in enumerate(unique_ids)}
+            colors_scaled = np.array([id_to_color[sid] for sid in seg_ids])
+
+        valid_mask = ~np.all(points == 0.0, axis=1)
+        points = points[valid_mask]
+        colors_scaled = colors_scaled[valid_mask]
+
+        # Print some stats
+        print(f"Point cloud has {len(points)} points")
+        print(f"Color min/max: {colors_scaled.min(axis=0)} / {colors_scaled.max(axis=0)}")
+
+        print("X:", points[:, 0].min(), "→", points[:, 0].max())
+        print("Y:", points[:, 1].min(), "→", points[:, 1].max())
+        print("Z:", points[:, 2].min(), "→", points[:, 2].max())
+
+        # Open3D PointCloud
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(points)
+        pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
+
+        # Coordinate frame
+        #axis = o3d.geometry.TriangleMesh.create_coordinate_frame(size=50)
+
+        # Visualizer
+        vis = o3d.visualization.Visualizer()
+        vis.create_window(width=1000, height=700)
         vis.add_geometry(pcd)
+        #vis.add_geometry(axis)
+
+        # Fit camera to bounding box
+        vis.get_view_control().set_lookat(pcd.get_center())
+        vis.get_view_control().set_front([0, 0, -1])  # Look from above
+        vis.get_view_control().set_up([0, -1, 0])
+        vis.get_view_control().set_zoom(0.05)  # Tight zoom
+
         render = vis.get_render_option()
         render.point_size = 1
         render.background_color = np.asarray([0, 0, 0])
+
         vis.run()
+        vis.destroy_window()
