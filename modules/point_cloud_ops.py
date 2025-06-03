@@ -19,9 +19,10 @@ class PointCloudOps:
                                           up=[-0.0694, -0.9768, 0.2024])
 
     @staticmethod
-    def display_point_cloud(data_path, show_classes=True):
+    def display_point_cloud(data_path, debug_path, show_classes=True):
 
         las = laspy.read(data_path)
+
         points = np.vstack((las.x, las.y, las.z)).T
 
         # Color logic (same as yours)
@@ -34,9 +35,10 @@ class PointCloudOps:
             print("⚠️ LAS file contains no RGB information. Assigning default gray.")
             colors_scaled = np.ones_like(points) * 0.5
 
+        seg_ids = las.segment_id
+        unique_ids = np.unique(seg_ids)
+
         if show_classes and hasattr(las, "segment_id"):
-            seg_ids = las.segment_id
-            unique_ids = np.unique(seg_ids)
             cmap = plt.get_cmap('tab20')
             id_to_color = {uid: cmap(i % 20)[:3] for i, uid in enumerate(unique_ids)}
             colors_scaled = np.array([id_to_color[sid] for sid in seg_ids])
@@ -57,6 +59,9 @@ class PointCloudOps:
         pcd = o3d.geometry.PointCloud()
         pcd.points = o3d.utility.Vector3dVector(points)
         pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
+
+        # Try this to check Point cloud with Cloud Compare
+        o3d.io.write_point_cloud(debug_path, pcd)
 
         # Coordinate frame
         #axis = o3d.geometry.TriangleMesh.create_coordinate_frame(size=50)

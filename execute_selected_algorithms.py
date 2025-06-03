@@ -18,6 +18,7 @@ import numpy as np
 import rasterio
 
 from modules.point_cloud_ops import PointCloudOps
+import modules.geo_position as geo
 
 
 def convert_las_to_ply(data_path, data_path_new):
@@ -84,16 +85,16 @@ def downsample_lidar_per_voxel(data_path, data_path_new, voxel_size):
 def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg_path):
     #print(segment_lidar.__doc__)
 
-    #viewpoint = view.TopView()
-    viewpoint = view.PinholeView(interactive=True)
+    viewpoint = view.TopView()
+    #viewpoint = view.PinholeView(interactive=True)
 
     timeBefore = datetime.datetime.now()
 
     model = samlidar.SamLidar(ckpt_path="/home/mcclelland/sam_vit_h_4b8939.pth",
-                                algorithm="segment-geospatial",
-                                model_type="vit_h",
-                                resolution=0.1,
-                                sam_kwargs=True)
+                               algorithm="segment-geospatial",
+                                model_type="vit_h")
+
+    #model = samlidar.SamLidar(ckpt_path="/home/mcclelland/sam_vit_h_4b8939.pth")
 
     #model.mask.crop_n_layers = 1
     #model.mask.crop_n_points_downscale_factor = 2
@@ -103,7 +104,7 @@ def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg
     #model.mask.stability_score_thresh = 0.92
 
     points = model.read(input_data_path)
-    cloud, non_ground, ground = model.csf(points, class_threshold=0.10)
+    cloud, non_ground, ground = model.csf(points)
 
     labels, *_ = model.segment(points=points, view=viewpoint, image_path=output_ras_path,
                                labels_path=output_label_path)
@@ -128,24 +129,23 @@ def main():
     downsampled_ptc = "/home/mcclelland/application_data/output/1km_538_5930_res_0.15.ply"
     downsampled_las = "/home/mcclelland/application_data/output/1km_538_5930_res_0.15.ply"
 
-    lidar_lab_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_lab.tif"
-    lidar_seg_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg.las"
-    lidar_ras_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_ras.tif"
-    example_lab_res = "/home/mcclelland/application_data/output/pointcloud_lab.tif"
-    example_seg_res = "/home/mcclelland/application_data/output/pointcloud_seg.las"
-    example_ras_res = "/home/mcclelland/application_data/output/pointcloud_ras.tif"
+    lidar_lab_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_2_lab.tif"
+    lidar_seg_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_2.las"
+    lidar_ras_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_2_ras.tif"
+    example_lab_res = "/home/mcclelland/application_data/output/pointcloud_lab_2.tif"
+    example_seg_res = "/home/mcclelland/application_data/output/pointcloud_seg_2.las"
+    example_ras_res = "/home/mcclelland/application_data/output/pointcloud_ras_2.tif"
 
-   # with rasterio.open(example_lab_res, 'r') as src:
-    #    image_rgb = src.read()
-   #     print("Raster Array")
+    poly = geo.transfer_geom("/home/mcclelland/application_data/cropped_boundary.geojson", 25832, 4326)
 
-    # No working result.
-    #downsample_lidar_per_voxel(output_ply, downsampled_ptc, voxel_size)
+    with rasterio.open(example_lab_res, 'r') as src:
+        image_rgb = src.read()
+    print("Raster Array")
 
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
-    #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
+    segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
 
-    PointCloudOps.display_point_cloud(lidar_seg_result, False)
+    PointCloudOps.display_point_cloud(lidar_seg_result, "", True)
 
     print("Success!")
 
