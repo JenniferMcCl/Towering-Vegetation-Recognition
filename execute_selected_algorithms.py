@@ -113,7 +113,7 @@ def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg
     timeAfter = datetime.datetime.now()
 
     timeForProcessing = timeAfter - timeBefore
-    print("The time to collect all training and testing is: %s sec" % (datetime.timedelta(
+    print("The time for complete processing is: %s sec" % (datetime.timedelta(
         seconds=timeForProcessing.seconds)))
 
 def main():
@@ -122,8 +122,9 @@ def main():
     input_lidar = "/home/mcclelland/application_data/1km_538_5930.las"
     output_ply = "/home/mcclelland/application_data/1km_538_5930.ply"
     input_lidar_aoi_crop = "/home/mcclelland/application_data/output/1km_538_5930_cropped.las"
-    input_lidar_aoi = "/home/mcclelland/application_data/output/1km_538_5930_crop_downs_center.las"
+    input_lidar_aoi_downs = "/home/mcclelland/application_data/output/1km_538_5930_crop_downs_center.las"
     example_lidar = "/home/mcclelland/application_data/pointcloud.las"
+    input_lidar_aoi_crop_2 = "/home/mcclelland/application_data/output/1km_537_5930_cropped.las"
 
     voxel_size = 0.15  # meters (e.g., ~15 cm)
     downsampled_ptc = "/home/mcclelland/application_data/output/1km_538_5930_res_0.15.ply"
@@ -135,17 +136,21 @@ def main():
     example_lab_res = "/home/mcclelland/application_data/output/pointcloud_lab_2.tif"
     example_seg_res = "/home/mcclelland/application_data/output/pointcloud_seg_2.las"
     example_ras_res = "/home/mcclelland/application_data/output/pointcloud_ras_2.tif"
+    output_downs_class_geoj = "/home/mcclelland/application_data/output/1km_538_5930_crop_cent_class"
+    output_downs_class_geoj_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_class.las"
 
     poly = geo.transfer_geom("/home/mcclelland/application_data/cropped_boundary.geojson", 25832, 4326)
+
+    PointCloudOps.classify_and_color_las(input_lidar_aoi_crop_2, 'las', output_downs_class_geoj_2)
 
     with rasterio.open(example_lab_res, 'r') as src:
         image_rgb = src.read()
     print("Raster Array")
 
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
-    segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
+    #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
 
-    PointCloudOps.display_point_cloud(lidar_seg_result, "", True)
+    #PointCloudOps.display_point_cloud(example_lidar, "", False)
 
     print("Success!")
 

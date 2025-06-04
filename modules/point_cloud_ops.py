@@ -2,8 +2,27 @@ import open3d as o3d
 import laspy
 import numpy as np
 import matplotlib.pyplot as plt
+import geojson
+from shapely.geometry import Point, mapping
+import datetime
+
+
 
 class PointCloudOps:
+
+    # You can change these color mappings later
+    DEFAULT_CLASS_COLOR_MAP = {
+        0: (200, 200, 255),  # Power lines (light blue)
+        1: (255, 0, 255),  # Other or Bridges (magenta)
+        2: (150, 75, 0),  # Ground (brown)
+        3: (100, 200, 100),  # Vegetation low (greenish)
+        4: (50, 150, 50),  # Vegetation medium (darker green)
+        5: (0, 100, 0),  # Vegetation high (deep green)
+        6: (128, 128, 128),  # Buildings (gray)
+        7: (255, 165, 0),  # Objects over ground (orange)
+        8: (0, 0, 255),  # Water (blue)
+        9: (255, 255, 0),  # Bridges or other (yellow)
+    }
 
     @staticmethod
     def view_pointcloud():
@@ -35,10 +54,10 @@ class PointCloudOps:
             print("⚠️ LAS file contains no RGB information. Assigning default gray.")
             colors_scaled = np.ones_like(points) * 0.5
 
-        seg_ids = las.segment_id
-        unique_ids = np.unique(seg_ids)
-
         if show_classes and hasattr(las, "segment_id"):
+            seg_ids = las.segment_id
+            unique_ids = np.unique(seg_ids)
+
             cmap = plt.get_cmap('tab20')
             id_to_color = {uid: cmap(i % 20)[:3] for i, uid in enumerate(unique_ids)}
             colors_scaled = np.array([id_to_color[sid] for sid in seg_ids])
@@ -84,3 +103,71 @@ class PointCloudOps:
 
         vis.run()
         vis.destroy_window()
+
+    @staticmethod
+    def classify_and_color_las(
+            las_path: str,
+            output_type: str,
+            output_path: str
+    ):
+        """
+        Parameters:
+            las_path (str): Path to input LAS file
+            output_type (str): 'geojson' or 'las'
+            output_path (str): Output file path
+        """
+
+        timeBefore = datetime.datetime.now()
+
+        # Load LAS file
+        las = laspy.read(las_path)
+
+        if not hasattr(las, 'classification'):
+            raise ValueError("LAS file has no 'classification' field.")
+
+        points = np.vstack((las.x, las.y, las.z)).T
+        classes = las.classification
+
+        # Assign RGB colors per class
+        colors = np.zeros((len(classes), 3), dtype=np.uint16)
+
+        for cls_id, rgb in PointCloudOps().DEFAULT_CLASS_COLOR_MAP.items():
+            idxs = np.where(classes == cls_id)
+            colors[idxs] = rgb
+
+        if output_type == 'las' or output_type == 'all':
+            # Assign RGB colors and write new LAS
+            las.red = colors[:, 0]
+            las.green = colors[:, 1]
+            las.blue = colors[:, 2]
+            las.write(output_path + ".las")
+            print(f"✅ Colored LAS file written to {output_path}.las")
+
+        if output_type == 'geojson' or output_type == 'all':
+            features = []
+            for i in range(points.shape[0]):
+                x, y, z = points[i]
+                cls = int(classes[i])
+                color = PointCloudOps().DEFAULT_CLASS_COLOR_MAP.get(cls, (128, 128, 128))
+
+                props = {
+                    "class_id": cls,
+                    "height": z,
+                    "rgb": {"r": color[0], "g": color[1], "b": color[2]}
+                }
+                geom = Point(x, y)
+                features.append(geojson.Feature(geometry=geom, properties=props))
+
+            fc = geojson.FeatureCollection(features)
+            with open(output_path + ".json", "w") as f:
+                geojson.dump(fc, f)
+            print(f"✅ GeoJSON file written to {output_path}.json")
+
+        if output_type!='las' and output_type!='all' and output_type!='geojson':
+            raise ValueError("output_type must be 'geojson', 'las' or 'all'")
+
+        timeAfter = datetime.datetime.now()
+
+        timeForProcessing = timeAfter - timeBefore
+        print("The time for complete processing is: %s sec" % (datetime.timedelta(
+            seconds=timeForProcessing.seconds)))
