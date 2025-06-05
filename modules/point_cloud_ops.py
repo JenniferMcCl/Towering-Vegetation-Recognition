@@ -46,7 +46,7 @@ class PointCloudOps:
                                           up=[-0.0694, -0.9768, 0.2024])
 
     @staticmethod
-    def display_point_cloud(data_path, debug_path, show_classes=True):
+    def display_point_cloud(data_path, debug_path, show_classes=True, class_column="segment_id"):
 
         las = laspy.read(data_path)
 
@@ -62,9 +62,9 @@ class PointCloudOps:
             print("⚠️ LAS file contains no RGB information. Assigning default gray.")
             colors_scaled = np.ones_like(points) * 0.5
 
-        if show_classes and hasattr(las, "segment_id"):
             seg_ids = las.segment_id
             unique_ids = np.unique(seg_ids)
+        if show_classes and hasattr(las, class_column):
 
             cmap = plt.get_cmap('tab20')
             id_to_color = {uid: cmap(i % 20)[:3] for i, uid in enumerate(unique_ids)}
