@@ -62,9 +62,10 @@ class PointCloudOps:
             print("⚠️ LAS file contains no RGB information. Assigning default gray.")
             colors_scaled = np.ones_like(points) * 0.5
 
-            seg_ids = las.segment_id
+        if show_classes and hasattr(las, "segment_id") or hasattr(las, "classification"):
+
+            seg_ids = las.segment_id if class_column == "segment_id" else las.classification
             unique_ids = np.unique(seg_ids)
-        if show_classes and hasattr(las, class_column):
 
             cmap = plt.get_cmap('tab20')
             id_to_color = {uid: cmap(i % 20)[:3] for i, uid in enumerate(unique_ids)}
