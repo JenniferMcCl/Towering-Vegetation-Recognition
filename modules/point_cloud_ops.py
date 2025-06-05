@@ -3,8 +3,16 @@ import laspy
 import numpy as np
 import matplotlib.pyplot as plt
 import geojson
-from shapely.geometry import Point, mapping
+from shapely.geometry import Point,  MultiPoint, Polygon
 import datetime
+import random
+from sklearn.neighbors import KDTree
+from sklearn.cluster import DBSCAN
+from shapely.geometry import Polygon
+from scipy.spatial import ConvexHull
+
+from collections import deque
+import uuid
 
 
 
@@ -105,6 +113,111 @@ class PointCloudOps:
         vis.destroy_window()
 
     @staticmethod
+    def points_to_geojson(points, classes, output_path):
+        features = []
+        for i in range(points.shape[0]):
+            x, y, z = points[i]
+            cls = int(classes[i])
+            color = PointCloudOps().DEFAULT_CLASS_COLOR_MAP.get(cls, (128, 128, 128))
+
+            props = {
+                "class_id": cls,
+                "height": z,
+                "rgb": {"r": color[0], "g": color[1], "b": color[2]}
+            }
+            geom = Point(x, y)
+            features.append(geojson.Feature(geometry=geom, properties=props))
+
+        fc = geojson.FeatureCollection(features)
+        with open(output_path + ".json", "w") as f:
+            geojson.dump(fc, f)
+
+    @staticmethod
+    def create_geojson_from_las_with_dbscan(
+            las_path,
+            eps=0.5,
+            min_samples=10,
+            class_color_map=None,
+            output_geojson_path=None
+    ):
+        # Default color map
+        if class_color_map is None:
+            class_color_map = {
+                0: (200, 200, 255),  # Power lines (light blue)
+                1: (255, 0, 255),  # Other or Bridges (magenta)
+                2: (150, 75, 0),  # Ground (brown)
+                3: (100, 200, 100),  # Vegetation low (greenish)
+                4: (50, 150, 50),  # Vegetation medium (darker green)
+                5: (0, 100, 0),  # Vegetation high (deep green)
+                6: (128, 128, 128),  # Buildings (gray)
+                7: (255, 165, 0),  # Objects over ground (orange)
+                8: (0, 0, 255),  # Water (blue)
+                9: (255, 255, 0),  # Bridges or other (yellow)
+            }
+
+        las = laspy.read(las_path)
+        points = np.vstack((las.x, las.y, las.z)).T
+        classifications = las.classification
+
+        features = []
+
+        for class_id in np.unique(classifications):
+            class_mask = classifications == class_id
+            class_points = points[class_mask]
+
+            if len(class_points) < min_samples:
+                continue
+
+            db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points)
+            labels = db.labels_
+            n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
+
+            for cluster_id in range(n_clusters):
+                cluster_mask = labels == cluster_id
+                cluster_points = class_points[cluster_mask]
+
+                if len(cluster_points) < 3:
+                    continue
+
+                try:
+                    hull = ConvexHull(cluster_points[:, :2])
+                    polygon = Polygon(cluster_points[hull.vertices][:, :2])
+                except Exception:
+                    continue
+
+                color = class_color_map.get(int(class_id), (255, 255, 255))
+                r, g, b = color
+
+                feature = geojson.Feature(
+                    geometry=polygon,
+                    properties={
+                        "class_id": int(class_id),
+                        "color_r": r,
+                        "color_g": g,
+                        "color_b": b,
+                        "cluster_size": int(len(cluster_points)),
+                    }
+                )
+                features.append(feature)
+
+        feature_collection = geojson.FeatureCollection(features)
+
+        feature_collection_with_crs = dict(feature_collection)
+        feature_collection_with_crs["crs"] = {
+            "type": "name",
+            "properties": {
+                "name": "urn:ogc:def:crs:EPSG::25832"
+            }
+        }
+
+        if output_geojson_path:
+            with open(output_geojson_path, 'w') as f:
+                geojson.dump(feature_collection_with_crs, f)
+
+        return feature_collection
+
+
+    @staticmethod
     def classify_and_color_las(
             las_path: str,
             output_type: str,
@@ -144,23 +257,7 @@ class PointCloudOps:
             print(f"✅ Colored LAS file written to {output_path}.las")
 
         if output_type == 'geojson' or output_type == 'all':
-            features = []
-            for i in range(points.shape[0]):
-                x, y, z = points[i]
-                cls = int(classes[i])
-                color = PointCloudOps().DEFAULT_CLASS_COLOR_MAP.get(cls, (128, 128, 128))
-
-                props = {
-                    "class_id": cls,
-                    "height": z,
-                    "rgb": {"r": color[0], "g": color[1], "b": color[2]}
-                }
-                geom = Point(x, y)
-                features.append(geojson.Feature(geometry=geom, properties=props))
-
-            fc = geojson.FeatureCollection(features)
-            with open(output_path + ".json", "w") as f:
-                geojson.dump(fc, f)
+            PointCloudOps.create_geojson_from_las_with_dbscan(las_path, output_geojson_path=output_path + ".json")
             print(f"✅ GeoJSON file written to {output_path}.json")
 
         if output_type!='las' and output_type!='all' and output_type!='geojson':
