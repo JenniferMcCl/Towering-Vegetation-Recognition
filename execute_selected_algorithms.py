@@ -143,7 +143,12 @@ def main():
 
     poly = geo.transfer_geom("/home/mcclelland/application_data/cropped_boundary.geojson", 25832, 4326)
 
-    #PointCloudOps.classify_and_color_las(input_lidar_aoi_crop_2, 'las', output_downs_class_geoj_2)
+    #PointCloudOps.classify_and_color_las(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
+    output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-VzFi_CC.geojson"
+    output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_6-60-zFa-zFi.geojson"
+
+    PointCloudOps.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop, output_geojson_path=output_path_cluster)
+    #PointCloudOps.detect_plant_nearest_neighbors(input_lidar_aoi_crop)
 
     with rasterio.open(example_lab_res, 'r') as src:
         image_rgb = src.read()
@@ -152,7 +157,7 @@ def main():
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
     #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
 
-    PointCloudOps.display_point_cloud(input_lidar_aoi_crop_2, "", True, class_column="classification")
+    #PointCloudOps.display_point_cloud(input_lidar_aoi_crop_2, "", True, class_column="classification")
 
     print("Success!")
 
