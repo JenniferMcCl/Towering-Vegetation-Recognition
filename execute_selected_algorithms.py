@@ -18,6 +18,7 @@ import numpy as np
 import rasterio
 
 from modules.point_cloud_ops import PointCloudOps
+from modules.plant_cluster_detector import PlantClusterDetector
 import modules.geo_position as geo
 
 
@@ -144,10 +145,12 @@ def main():
     poly = geo.transfer_geom("/home/mcclelland/application_data/cropped_boundary.geojson", 25832, 4326)
 
     #PointCloudOps.classify_and_color_las(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
-    output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-VzFi_CC.geojson"
-    output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_6-60-zFa-zFi.geojson"
+    output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-zFi_CC"
+    output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_7-70-zFa-zFiCC"
 
-    PointCloudOps.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop, output_geojson_path=output_path_cluster)
+    #PointCloudOps.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2, output_geojson_path=output_path_cluster_2)
+    PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop,output_path=output_path_cluster)
+
     #PointCloudOps.detect_plant_nearest_neighbors(input_lidar_aoi_crop)
 
     with rasterio.open(example_lab_res, 'r') as src:
