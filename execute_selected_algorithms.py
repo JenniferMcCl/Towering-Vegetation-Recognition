@@ -120,13 +120,19 @@ def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg
 def main():
     parser = argparse.ArgumentParser()
 
-    input_lidar = "/home/mcclelland/application_data/1km_538_5930.las"
+    input_lidar = "/home/mcclelland/application_data/1km_537_5930.las"
     output_ply = "/home/mcclelland/application_data/1km_538_5930.ply"
     input_lidar_aoi_crop = "/home/mcclelland/application_data/output/1km_538_5930_cropped.las"
     input_lidar_aoi_downs = "/home/mcclelland/application_data/output/1km_538_5930_crop_downs_center.las"
     example_lidar = "/home/mcclelland/application_data/pointcloud.las"
     input_lidar_aoi_crop_2 = "/home/mcclelland/application_data/output/1km_537_5930_cropped.las"
     input_lidar_aoi_crop_3 = "/home/mcclelland/application_data/output/1km_537_5930_crop_50m.las"
+
+    input_lidar_aoi_crop_n = "/home/mcclelland/application_data/output/1km_538_5930_crop_n.las"
+    input_lidar_aoi_crop_2_n = "/home/mcclelland/application_data/output/1km_537_5930_crop_n.las"
+
+    #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop,input_lidar_aoi_crop_n)
+    #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop_2, input_lidar_aoi_crop_2_n)
 
     voxel_size = 0.15  # meters (e.g., ~15 cm)
     downsampled_ptc = "/home/mcclelland/application_data/output/1km_538_5930_res_0.15.ply"
@@ -145,17 +151,17 @@ def main():
     poly = geo.transfer_geom("/home/mcclelland/application_data/cropped_boundary.geojson", 25832, 4326)
 
     #PointCloudOps.classify_and_color_las(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
-    output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-zFi_CC"
-    output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_7-70-zFa-zFiCC"
+    output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
 
-    #PointCloudOps.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2, output_geojson_path=output_path_cluster_2)
-    PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop,output_path=output_path_cluster)
+    PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_n,output_path=output_path_cluster)
+    PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2_n,
+                                                           output_path=output_path_cluster_2)
 
     #PointCloudOps.detect_plant_nearest_neighbors(input_lidar_aoi_crop)
 
-    with rasterio.open(example_lab_res, 'r') as src:
-        image_rgb = src.read()
-    print("Raster Array")
+   # with rasterio.open(example_lab_res, 'r') as src:
+    #    image_rgb = src.read()
 
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
     #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)

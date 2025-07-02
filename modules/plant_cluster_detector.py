@@ -3,10 +3,13 @@ import numpy as np
 from sklearn.cluster import DBSCAN
 import geojson
 from shapely.geometry import MultiPoint, mapping
-#from alphashape import alphashape as concave_hull
+import hdbscan
 from shapely import concave_hull
 import json
 import random
+from scipy.interpolate import RegularGridInterpolator
+from scipy.interpolate import griddata
+import matplotlib.pyplot as plt
 
 class PlantClusterDetector:
 
@@ -16,18 +19,25 @@ class PlantClusterDetector:
         eps=0.7,
         min_samples=70,
         use_height=False,
-        all_classes=False,
+        all_classes=True,
         cluster_las=True,
         filter_height=True,
         concav_hull=True,
         epsg="25832",
-        output_path="plant_clusters"
+        output_path="plant_clusters",
+        use_hdbscan=True,
+        min_cluster_size=50
     ):
         # Load LAS
         las = laspy.read(las_path)
         points = np.vstack((las.x, las.y, las.z)).T
         classifications = las.classification
         original_indices = np.arange(len(points))  # Full index
+
+        heights = points[:, 2]
+        unique, counts = np.unique(heights, return_counts=True)
+
+        counts = dict(zip(unique, counts))
 
         # Filter
         mask = np.ones(len(points), dtype=bool)
@@ -36,16 +46,20 @@ class PlantClusterDetector:
             mask &= np.isin(classifications, [3, 4, 5])
 
         if filter_height:
-            mask &= (points[:, 2] > 0.5) & (points[:, 2] < 50.0)
+            mask &= (points[:, 2] > 0.5) & (points[:, 2] < 100.0)
 
         filtered_points = points[mask]
         filtered_indices = original_indices[mask]
 
         xyz = filtered_points if use_height else filtered_points[:, :2]
 
-        # Cluster
-        db = DBSCAN(eps=eps, min_samples=min_samples)
-        labels = db.fit_predict(xyz)
+        if use_hdbscan:
+            clusterer = hdbscan.HDBSCAN(min_cluster_size=min_cluster_size, min_samples=min_samples)
+            labels = clusterer.fit_predict(xyz)
+        else:
+            db = DBSCAN(eps=eps, min_samples=min_samples)
+            labels = db.fit_predict(xyz)
+
         n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
         print(f"✅ Detected {n_clusters} clusters (excluding noise)")
 
@@ -153,3 +167,47 @@ class PlantClusterDetector:
             (random.randint(0, 65535), random.randint(0, 65535), random.randint(0, 65535))
             for _ in range(n)
         ]
+
+    @staticmethod
+    def create_normalized_las(old_las_path, new_las_path):
+
+        # Load LAS
+        las = laspy.read(old_las_path)
+
+        # Filter ground points
+        ground_mask = las.classification == 2
+
+        x = las.x[ground_mask]
+        y = las.y[ground_mask]
+        z = las.z[ground_mask]
+
+        # Create interpolation grid
+        grid_x, grid_y = np.meshgrid(
+            np.linspace(np.min(x), np.max(x), 1000),
+            np.linspace(np.min(y), np.max(y), 1000)
+        )
+
+        # Correct usage: Pass (N, 2) array of coordinates
+        dem = griddata(
+            points=np.column_stack((x, y)),  # shape (N, 2)
+            values=z,  # shape (N,)
+            xi=(grid_x, grid_y),  # grid of target coords
+            method='linear'  # or 'cubic', 'nearest'
+        )
+
+        plt.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower')
+        plt.colorbar(label="Elevation (m)")
+        plt.title("Interpolated DEM from Ground Points")
+        plt.show()
+
+        # Create interpolator
+        interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
+
+        # Normalize heights
+        coords_xy = np.vstack((las.y, las.x)).T  # Y first, then X for grid
+        ground_z = interp(coords_xy)
+        las.z = las.z - ground_z
+        las.write(new_las_path)
+        print(f"Saved clustered LAS file to {new_las_path}")
+
+

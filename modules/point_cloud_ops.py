@@ -217,93 +217,6 @@ class PointCloudOps:
         return feature_collection
 
     @staticmethod
-    def detect_plant_clusters_with_dbscan(
-            las_path,
-            eps=0.7,  # Radius in meters
-            min_samples=70,  # Minimum points to form a cluster
-            use_height=False,
-            all_classes = False,
-            cluster_las = True,
-            filter_height = True,
-            concav_hull = True,
-            epsg="25832",
-            output_geojson_path="plant_clusters.geojson"
-    ):
-        # Load LiDAR data
-        las = laspy.read(las_path)
-        points = np.vstack((las.x, las.y, las.z)).T
-        classifications = las.classification
-
-        if not all_classes:
-
-            # Define the vegetation class IDs
-            veg_classes = [3, 4, 5]
-
-            # Create a boolean mask for vegetation points
-            veg_mask = np.isin(classifications, veg_classes)
-
-            # Filter points and other arrays accordingly
-            points = points[veg_mask]
-            veg_classes = classifications[veg_mask]
-
-        if filter_height:
-            points = points[points[:, 2] > 0.5]
-            points = points[points[:, 2] < 50.0]
-
-        xyz = points if use_height else points[:, 0:2]
-
-        # Run DBSCAN
-        db = DBSCAN(eps=eps, min_samples=min_samples)
-        labels = db.fit_predict(xyz)
-
-        features = []
-        n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
-
-        print(f"Detected {n_clusters} clusters (excluding noise)")
-
-        if not cluster_las:
-            for cluster_id in range(n_clusters):
-                cluster_points = xyz[labels == cluster_id]
-
-                # Create polygon (2D projection)
-                if use_height:
-                    coords_2d = cluster_points[:, :2]
-                else:
-                    coords_2d = cluster_points
-
-                if concav_hull:
-                    hull = concave_hull(MultiPoint(coords_2d), ratio=0.1)
-                else:
-                    hull = MultiPoint(coords_2d).convex_hull
-
-                if hull.geom_type == "Polygon":
-                    polygon_geojson = mapping(hull)
-                    feature = geojson.Feature(
-                        geometry=polygon_geojson,
-                        properties={
-                            "cluster_id": int(cluster_id),
-                            "point_count": int(len(cluster_points)),
-                        }
-                    )
-                    features.append(feature)
-
-            # Add CRS
-            fc = geojson.FeatureCollection(features)
-            fc_with_crs = dict(fc)
-            fc_with_crs["crs"] = {
-                "type": "name",
-                "properties": {
-                    "name": f"urn:ogc:def:crs:EPSG::{epsg}"
-                }
-            }
-
-            # Save to file
-            with open(output_geojson_path, "w") as f:
-                json.dump(fc_with_crs, f)
-
-            print(f"Saved GeoJSON to {output_geojson_path}")
-
-    @staticmethod
     def classify_and_color_las(
             las_path: str,
             output_type: str,
@@ -356,7 +269,7 @@ class PointCloudOps:
             seconds=timeForProcessing.seconds)))
 
     @staticmethod
-    def detect_plant_nearest_neighbors(las_path):
+    def plot_points_nearest_neighbors(las_path):
         # Load LiDAR data
         las = laspy.read(las_path)
         xyz = np.vstack((las.x, las.y, las.z)).T
