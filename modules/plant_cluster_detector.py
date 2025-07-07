@@ -1,8 +1,9 @@
 import laspy
 import numpy as np
+import geopandas as gpd
 from sklearn.cluster import DBSCAN
 import geojson
-from shapely.geometry import MultiPoint, mapping
+from shapely.geometry import MultiPoint, mapping, shape, LineString
 import hdbscan
 from shapely import concave_hull
 import json
@@ -10,8 +11,186 @@ import random
 from scipy.interpolate import RegularGridInterpolator
 from scipy.interpolate import griddata
 import matplotlib.pyplot as plt
+from skimage.transform import hough_line, hough_line_peaks
+from scipy.ndimage import gaussian_filter
 
 class PlantClusterDetector:
+
+    @staticmethod
+    def detect_plant_rows_with_hough(geojson_path):
+        # Load GeoJSON
+        gdf = gpd.read_file(geojson_path)
+        centroids = gdf.geometry.centroid
+        xy = np.array([[pt.x, pt.y] for pt in centroids])
+
+        img, x_range, y_range = PlantClusterDetector.raster_to_bin_img(xy)
+
+        # Smooth the binary image
+        smoothed = gaussian_filter(img, sigma=1.2)  # try sigma between 1.0 and 2.0
+        thresholded = (smoothed > 0.1).astype(np.uint8)
+        theta = np.linspace(-np.pi / 2, np.pi / 2, 720)
+
+        # Apply Hough transform
+        hspace, angles, dists = hough_line(thresholded)
+
+        accumulator_threshold = 4
+        _, angle_peaks, dist_peaks = hough_line_peaks(hspace, angles, dists, threshold=accumulator_threshold)
+
+        lines_geojson_path = geojson_path.replace(".geojson", "") + "_lines.geojson"
+        lines_geojson_path_t = geojson_path.replace(".geojson", "") + "_lines_trim.geojson"
+        PlantClusterDetector.hough_lines_to_geojson(img, angle_peaks, dist_peaks, x_range, y_range, lines_geojson_path)
+        PlantClusterDetector.trim_hough_lines_by_centroids(img, angle_peaks, dist_peaks, x_range, y_range, centroids, 0.5, lines_geojson_path_t)
+
+        # Plot detected lines
+        fig, ax = plt.subplots()
+        ax.imshow(img, cmap='gray')
+        for angle, dist in zip(angle_peaks, dist_peaks):
+            y0 = (dist - 0 * np.cos(angle)) / np.sin(angle)
+            y1 = (dist - img.shape[1] * np.cos(angle)) / np.sin(angle)
+            ax.plot((0, img.shape[1]), (y0, y1), '-r')
+        plt.title("Detected cultivated rows")
+        #plt.show()
+
+    @staticmethod
+    def img_to_real_coords(x, y, x_range, y_range, img_shape):
+        height, width = img_shape
+        x_real = x_range[0] + x / width * (x_range[1] - x_range[0])
+        y_real = y_range[1] - y / height * (y_range[1] - y_range[0])  # Invert Y-axis
+        return (x_real, y_real)
+
+    @staticmethod
+    def real_to_img_coords(x, y, x_range, y_range, img_shape):
+        x_min, x_max = x_range
+        y_min, y_max = y_range
+        height, width = img_shape
+        x_img = (x - x_min) / (x_max - x_min) * (width - 1)
+        y_img = (y_max - y) / (y_max - y_min) * (height - 1)  # invert Y
+        return (x_img, y_img)
+
+    @staticmethod
+    def raster_to_bin_img(xy_points):
+        # Rasterize to binary image (optional, but good for hough)
+        img_size = 1000
+        x_min, x_max = xy_points[:, 0].min(), xy_points[:, 0].max()
+        y_min, y_max = xy_points[:, 1].min(), xy_points[:, 1].max()
+        scale_x = (xy_points[:, 0] - x_min) / (x_max - x_min) * (img_size - 1)
+        scale_y = (y_max - xy_points[:, 1]) / (y_max - y_min) * (img_size - 1)
+
+        scale_x = np.clip(scale_x.astype(int), 0, img_size - 1)
+        scale_y = np.clip(scale_y.astype(int), 0, img_size - 1)
+
+        img = np.zeros((img_size, img_size))
+        img[scale_y.astype(int), scale_x.astype(int)] = 1
+        return img, (x_min, x_max), (y_min, y_max)
+
+    @staticmethod
+    def hough_lines_to_geojson(img, angle_peaks, dist_peaks, x_range, y_range, output_path):
+
+        height, width = img.shape
+        features = []
+
+        for angle, dist in zip(angle_peaks, dist_peaks):
+            # 2. Compute two points on the line in image coordinates
+            x0, x1 = 0, width
+            y0 = (dist - x0 * np.cos(angle)) / np.sin(angle)
+            y1 = (dist - x1 * np.cos(angle)) / np.sin(angle)
+
+            # 3. Filter lines that fall outside image
+            if not (0 <= y0 < height or 0 <= y1 < height):
+                continue
+
+            p1 = PlantClusterDetector.img_to_real_coords(x0, y0, x_range, y_range, img.shape)
+            p2 = PlantClusterDetector.img_to_real_coords(x1, y1, x_range, y_range, img.shape)
+
+            feature = geojson.Feature(
+                geometry=geojson.LineString([list(p1), list(p2)]),
+                properties={"angle_deg": float(np.degrees(angle)), "distance": float(dist)}
+            )
+            features.append(feature)
+
+        fc = geojson.FeatureCollection(features)
+
+        # 5. Optionally add CRS
+        fc_with_crs = {
+            **fc,
+            "crs": {
+                "type": "name",
+                "properties": {
+                    "name": "urn:ogc:def:crs:EPSG::25832"  # or whatever your CRS is
+                }
+            }
+        }
+
+        with open(output_path, "w") as f:
+            geojson.dump(fc_with_crs, f)
+
+        print(f"✅ Saved {len(features)} lines to {output_path}")
+
+    @staticmethod
+    def trim_hough_lines_by_centroids(img, angle_peaks, dist_peaks, x_range, y_range, centroids, tolerance=1.0,
+                                      output_path="trimmed_lines.geojson"):
+        features = []
+        height, width = img.shape
+
+        centroid_img = np.array([PlantClusterDetector.real_to_img_coords(p.x, p.y, x_range, y_range, img.shape) for p in centroids])
+        features = []
+
+        for i, (angle, dist) in enumerate(zip(angle_peaks, dist_peaks)):
+            dx = np.cos(angle)
+            dy = np.sin(angle)
+
+            # 2. Compute two points on the line in image coordinates
+            x0, x1 = 0, width
+            y0 = (dist - x0 * np.cos(angle)) / np.sin(angle)
+            y1 = (dist - x1 * np.cos(angle)) / np.sin(angle)
+
+            # 3. Filter lines that fall outside image
+            if not (0 <= y0 < height or 0 <= y1 < height):
+                continue
+
+            projections = []
+            for x, y in centroid_img:
+
+                d = x * dx + y * dy - dist
+                if abs(d) < tolerance:
+                    proj_len = x * dx + y * dy
+                    projections.append((proj_len, (x, y)))
+
+            print(f"Line {i}: angle={np.degrees(angle):.2f}°, dist={dist:.2f} → matches={len(projections)}")
+            if len(projections) >= 2:
+                projections.sort()
+                p1_img = projections[0][1]
+                p2_img = projections[-1][1]
+
+                p1 = PlantClusterDetector.img_to_real_coords(p1_img[0], p1_img[1], x_range, y_range, img.shape)
+                p2 = PlantClusterDetector.img_to_real_coords(p2_img[0], p2_img[1], x_range, y_range, img.shape)
+
+                feature = geojson.Feature(
+                    geometry=geojson.LineString([list(p1), list(p2)]),
+                    properties={
+                        "angle_deg": float(np.degrees(angle)),
+                        "distance": float(dist),
+                        "point_count": len(projections),
+                        "trimmed": True
+                    }
+                )
+                features.append(feature)
+
+        fc = geojson.FeatureCollection(features)
+        fc_with_crs = {
+            **fc,
+            "crs": {
+                "type": "name",
+                "properties": {
+                    "name": "urn:ogc:def:crs:EPSG::25832"
+                }
+            }
+        }
+
+        with open(output_path, "w") as f:
+            geojson.dump(fc_with_crs, f)
+
+        print(f"Trimmed {len(features)} lines and saved to {output_path}")
 
     @staticmethod
     def detect_plant_clusters_with_dbscan(
@@ -20,7 +199,7 @@ class PlantClusterDetector:
         min_samples=70,
         use_height=False,
         all_classes=True,
-        cluster_las=True,
+        cluster_las=False,
         filter_height=True,
         concav_hull=True,
         epsg="25832",
