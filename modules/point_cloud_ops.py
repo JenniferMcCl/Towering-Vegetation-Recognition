@@ -13,6 +13,7 @@ from shapely import concave_hull
 from collections import deque
 import uuid
 import json
+import geopandas as gpd
 
 
 class PointCloudOps:
@@ -284,3 +285,66 @@ class PointCloudOps:
         plt.xlabel("Points")
         plt.ylabel("Distance to 2nd neighbor")
         plt.show()
+
+    @staticmethod
+    def assign_polygon_ids(input_geojson_path, output_geojson_path=None):
+        """
+        Assigns a unique 'polygon_id' to each polygon in a GeoJSON file.
+
+        Parameters:
+            input_geojson_path (str): Path to the input GeoJSON file.
+            output_geojson_path (str, optional): Path to save the output GeoJSON with IDs.
+                                                 If None, the file is not saved.
+
+        Returns:
+            gdf (GeoDataFrame): Updated GeoDataFrame with 'polygon_id' column.
+        """
+        # Load the GeoJSON
+        gdf = gpd.read_file(input_geojson_path)
+
+        # Assign a unique ID to each polygon
+        gdf["polygon_id"] = range(len(gdf))
+
+        gdf["crs"] = {
+            "type": "name",
+            "properties": {
+                "name": f"urn:ogc:def:crs:EPSG::25832"
+            }
+        }
+
+        # Optionally write to disk
+        if output_geojson_path:
+            gdf.to_file(output_geojson_path, driver="GeoJSON")
+
+        return gdf
+
+    import geopandas as gpd
+    from shapely.geometry import Point
+    import json
+    import geojson
+
+    def generate_centroid_circles(
+            input_geojson_path: str,
+            output_geojson_path: str,
+            radius: float = 2.0  # in CRS units (e.g. meters for EPSG:25832)
+    ):
+        # Load the original polygons
+        gdf = gpd.read_file(input_geojson_path)
+
+        # Calculate centroids
+        centroids = gdf.geometry.centroid
+
+        # Create small circles (buffers) around each centroid
+        circle_geoms = centroids.buffer(radius)
+
+        # Copy original attributes if desired
+        circle_gdf = gpd.GeoDataFrame(gdf.drop(columns="geometry"), geometry=circle_geoms, crs=gdf.crs)
+
+        # Assign a unique ID to each polygon
+        circle_gdf["polygon_id"] = range(len(circle_gdf))
+
+        # Save to new GeoJSON
+        circle_gdf.to_file(output_geojson_path, driver="GeoJSON")
+
+        print(f"✅ Saved {len(circle_gdf)} circle polygons to {output_geojson_path}")
+
