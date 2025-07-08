@@ -193,6 +193,71 @@ class PlantClusterDetector:
         print(f"Trimmed {len(features)} lines and saved to {output_path}")
 
     @staticmethod
+    def filter_and_get_neighbors(coords, k=2, max_distance=5.0):
+        """
+        Filters out points without a nearby neighbor, and recalculates neighbors.
+
+        :param coords: (n_points, 2) array of point coordinates
+        :param k: number of neighbors (default 2 = self + 1 neighbor)
+        :param max_distance: threshold to keep only closely spaced points
+        :return: filtered_coords, new_distances, new_indices
+        """
+        # Initial neighbor check
+        nbrs = NearestNeighbors(n_neighbors=k).fit(coords)
+        distances, _ = nbrs.kneighbors(coords)
+
+        # Mask out points with no close neighbor (ignore self-distance)
+        mask = np.any(distances[:, 1:] <= max_distance, axis=1)
+        filtered_coords = coords[mask]
+
+        print(f"Retained {len(filtered_coords)} points out of {len(coords)} with ≤ {max_distance}m neighbor distance")
+
+        # Recalculate neighbors for filtered set
+        new_nbrs = NearestNeighbors(n_neighbors=k).fit(filtered_coords)
+        new_distances, new_indices = new_nbrs.kneighbors(filtered_coords)
+
+        return filtered_coords, new_distances, new_indices
+
+    @staticmethod
+    def detect_linear_rows_from_centroids(centroid_geojson_path, output_geojson_path, k=5, linearity_threshold=0.9,
+                                          epsg="25832"):
+        """
+        Detect plant rows by analyzing the local PCA orientation of centroid points.
+        Keeps only centroids whose neighbors form a strongly linear configuration.
+        """
+        # 1. Load the GeoJSON
+        gdf = gpd.read_file(centroid_geojson_path)
+        gdf = gdf.to_crs(epsg=epsg)
+
+        # 2. Compute centroids from polygons if not already points
+        if gdf.geometry.iloc[0].geom_type != "Point":
+            gdf["geometry"] = gdf.geometry.centroid
+
+        coords = np.array([[geom.x, geom.y] for geom in gdf.geometry])
+        coords, distances, indices = PlantClusterDetector.filter_and_get_neighbors(coords, k + 1, 4.0)
+
+        retained_indices = []
+
+        # 4. Analyze linearity via PCA
+        for i, neighbor_idxs in enumerate(indices):
+            neighborhood = coords[neighbor_idxs[1:]]  # skip self
+            pca = PCA(n_components=2)
+            pca.fit(neighborhood)
+
+            # Check how much variance is explained by first component
+            if pca.explained_variance_ratio_[0] >= linearity_threshold:
+                retained_indices.append(i)
+
+        print(f"Retained {len(retained_indices)} out of {len(coords)} points as likely part of rows")
+
+        # 5. Create new GeoDataFrame
+        retained_gdf = gdf.iloc[retained_indices].copy()
+        retained_gdf["row_id"] = range(1, len(retained_gdf) + 1)
+
+        # 6. Save to GeoJSON
+        retained_gdf.to_file(output_geojson_path, driver="GeoJSON")
+        print(f"Saved row-like centroid points to {output_geojson_path}")
+    @staticmethod
     def detect_plant_clusters_with_dbscan(
         las_path,
         eps=0.7,
