@@ -1,9 +1,10 @@
 import laspy
 import numpy as np
 import geopandas as gpd
+import math
 from sklearn.cluster import DBSCAN
 import geojson
-from shapely.geometry import MultiPoint, mapping, shape, LineString
+from shapely.geometry import MultiPoint, mapping, shape, LineString, Point
 import hdbscan
 from shapely import concave_hull
 import json
@@ -13,8 +14,164 @@ from scipy.interpolate import griddata
 import matplotlib.pyplot as plt
 from skimage.transform import hough_line, hough_line_peaks
 from scipy.ndimage import gaussian_filter
+from sklearn.decomposition import PCA
+from sklearn.neighbors import NearestNeighbors
 
 class PlantClusterDetector:
+
+    @staticmethod
+    def angle_between_vectors_deg(v1, v2):
+        """Compute angle between two normalized 2D vectors in degrees."""
+        dot = np.clip(np.dot(v1, v2), -1.0, 1.0)
+        angle = math.acos(dot)
+        return np.degrees(angle)
+
+    @staticmethod
+    def group_lines_by_angle_and_distance(centers, directions, max_angle_diff=10.0, max_dist=5.0):
+        n = len(centers)
+        groups = []
+        visited = set()
+
+        for i in range(n):
+            if i in visited:
+                continue
+            group = [i]
+            visited.add(i)
+            for j in range(i + 1, n):
+                if j in visited:
+                    continue
+                angle_diff = PlantClusterDetector.angle_between_vectors_deg(directions[i], directions[j])
+                dist = np.linalg.norm(centers[i] - centers[j])
+                if angle_diff <= max_angle_diff and dist <= max_dist:
+                    group.append(j)
+                    visited.add(j)
+            groups.append(group)
+
+        # Create a labels array
+        labels = -np.ones(n, dtype=int)
+        for group_id, group in enumerate(groups):
+            for idx in group:
+                labels[idx] = group_id
+
+        return labels
+
+    @staticmethod
+    def detect_oriented_lines_from_polygons(
+            geojson_path,
+            elongation_threshold=2.0,
+            merge_eps=10.0,
+            output_path="plant_row_lines.geojson",
+            merged=False
+    ):
+        gdf = gpd.read_file(geojson_path)
+
+        line_polygons = []
+        centers = []
+        directions = []
+
+        for poly in gdf.geometry:
+            if poly.geom_type != "Polygon":
+                continue
+
+            coords = np.array(poly.exterior.coords)
+            center = poly.centroid
+            coords_centered = coords - coords.mean(axis=0)
+
+            pca = PCA(n_components=2)
+            pca.fit(coords_centered)
+
+            elongation = np.sqrt(pca.explained_variance_[0] / pca.explained_variance_[1]) if pca.explained_variance_[
+                                                                                                 1] > 0 else 0
+            orientation = pca.components_[0]
+
+            if elongation > elongation_threshold:
+                centers.append([center.x, center.y])
+                directions.append(orientation / np.linalg.norm(orientation))
+                line_polygons.append(poly)
+
+        if not centers:
+            print("No elongated polygons found.")
+            return
+
+        print(f"{len(line_polygons)} elongated polygons found.")
+
+        centers = np.array(centers)
+        directions = np.array(directions)
+
+        if merged:
+            # clustering = DBSCAN(eps=merge_eps, min_samples=2).fit(centers)
+            # labels = clustering.labels_
+            labels = PlantClusterDetector.group_lines_by_angle_and_distance(
+                centers, directions,
+                max_angle_diff=20.0,  # in degrees
+                max_dist=5.0  # in meters
+            )
+            unique_labels = set(labels)
+            print(f"Detected {len(unique_labels) - (1 if -1 in labels else 0)} line groups")
+        else:
+            labels = np.arange(len(centers))  # each polygon is its own line_id
+            unique_labels = set(labels)
+
+        line_features = []
+        point_features = []
+
+        for line_id in unique_labels:
+            if line_id == -1:
+                continue  # Skip noise
+
+            idxs = np.where(labels == line_id)[0]
+            if merged and len(idxs) < 3:
+                continue
+
+            cluster_centers = centers[idxs]
+            cluster_dirs = directions[idxs]
+
+            mean_center = cluster_centers.mean(axis=0)
+            mean_dir = cluster_dirs.mean(axis=0)
+            mean_dir /= np.linalg.norm(mean_dir)
+
+            line_length = merge_eps * 3
+            p1 = mean_center - mean_dir * line_length / 2
+            p2 = mean_center + mean_dir * line_length / 2
+
+            line_geom = LineString([tuple(p1), tuple(p2)])
+            point_geom = Point(tuple(mean_center))
+
+            line_features.append({
+                "type": "Feature",
+                "geometry": json.loads(gpd.GeoSeries([line_geom]).to_json())["features"][0]["geometry"],
+                "properties": {
+                    "line_id": int(line_id),
+                    "type": "mean_line"
+                }
+            })
+
+            point_features.append({
+                "type": "Feature",
+                "geometry": json.loads(gpd.GeoSeries([point_geom]).to_json())["features"][0]["geometry"],
+                "properties": {
+                    "line_id": int(line_id),
+                    "type": "center_point"
+                }
+            })
+
+        feature_collection = {
+            "type": "FeatureCollection",
+            "features": line_features + point_features,
+            "crs": {
+                "type": "name",
+                "properties": {
+                    "name": "urn:ogc:def:crs:EPSG::25832"
+                }
+            }
+        }
+
+        with open(output_path, "w") as f:
+            json.dump(feature_collection, f)
+
+        print(f"Saved {len(line_features)} lines and {len(point_features)} points to {output_path}")
+
+    # Functions for hough transform. Does not work well
 
     @staticmethod
     def detect_plant_rows_with_hough(geojson_path):
@@ -193,6 +350,36 @@ class PlantClusterDetector:
         print(f"Trimmed {len(features)} lines and saved to {output_path}")
 
     @staticmethod
+    def analyze_centroid_structure_pca(centroids, k=5, explained_variance_threshold=0.85):
+        """
+        Detects linear structures (e.g., rows) by applying PCA to k-nearest neighbors
+        of each centroid and checking if the first principal component dominates.
+
+        Returns: list of numpy arrays, each representing a group of aligned centroids.
+        """
+        centroids = np.array(centroids)
+        retained = []
+
+        # Fit nearest neighbors
+        nn = NearestNeighbors(n_neighbors=k + 1)  # +1 to exclude self
+        nn.fit(centroids)
+        distances, indices = nn.kneighbors(centroids)
+
+        for i in range(len(centroids)):
+            neighbor_idxs = indices[i][1:]  # skip self
+            neighbor_points = centroids[neighbor_idxs]
+            diffs = neighbor_points - centroids[i]  # vectors to neighbors
+
+            # Center the diffs
+            pca = PCA(n_components=2)
+            pca.fit(diffs)
+
+            if pca.explained_variance_ratio_[0] >= explained_variance_threshold:
+                retained.append(neighbor_points)
+
+        return retained
+
+    @staticmethod
     def filter_and_get_neighbors(coords, k=2, max_distance=5.0):
         """
         Filters out points without a nearby neighbor, and recalculates neighbors.
@@ -257,6 +444,7 @@ class PlantClusterDetector:
         # 6. Save to GeoJSON
         retained_gdf.to_file(output_geojson_path, driver="GeoJSON")
         print(f"Saved row-like centroid points to {output_geojson_path}")
+
     @staticmethod
     def detect_plant_clusters_with_dbscan(
         las_path,

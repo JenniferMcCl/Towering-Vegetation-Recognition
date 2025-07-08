@@ -154,9 +154,25 @@ def main():
     output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
     output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
 
-    PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_n,output_path=output_path_cluster)
-    PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2_n,
-                                                           output_path=output_path_cluster_2)
+    #PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_n,output_path=output_path_cluster)
+    #PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2_n,
+    #                                                       output_path=output_path_cluster_2)
+
+    #PlantClusterDetector.detect_plant_rows_with_hough(output_path_cluster+".geojson")
+    #PlantClusterDetector.detect_linear_rows_from_centroids(output_path_cluster+".geojson" ,
+    #                                                       output_path_cluster+"_det_3.geojson",
+    #                                                       k=3, linearity_threshold=0.85)
+
+    PlantClusterDetector.detect_oriented_lines_from_polygons(
+        geojson_path=output_path_cluster+".geojson",
+        elongation_threshold=2.0,
+        merge_eps=10.0,
+        output_path=output_path_cluster+"_orient.geojson",
+        merged=True
+    )
+
+    #PointCloudOps.assign_polygon_ids(output_path_cluster + ".geojson", output_path_cluster + "_col.geojson")
+    #PointCloudOps.generate_centroid_circles(output_path_cluster + ".geojson", output_path_cluster + "_col_p.geojson")
 
     #PointCloudOps.detect_plant_nearest_neighbors(input_lidar_aoi_crop)
 
@@ -166,7 +182,7 @@ def main():
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
     #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
 
-    #PointCloudOps.display_point_cloud(input_lidar_aoi_crop_2, "", True, class_column="classification")
+    #PointCloudOps.display_point_cloud(input_lidar_aoi_crop, "", False, class_column="classification")
 
     print("Success!")
 
