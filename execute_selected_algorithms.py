@@ -158,18 +158,17 @@ def main():
     #PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2_n,
     #                                                       output_path=output_path_cluster_2)
 
-    #PlantClusterDetector.detect_plant_rows_with_hough(output_path_cluster+".geojson")
     #PlantClusterDetector.detect_linear_rows_from_centroids(output_path_cluster+".geojson" ,
     #                                                       output_path_cluster+"_det_3.geojson",
     #                                                       k=3, linearity_threshold=0.85)
 
     PlantClusterDetector.detect_oriented_lines_from_polygons(
         geojson_path=output_path_cluster+".geojson",
-        elongation_threshold=2.0,
-        merge_eps=10.0,
         output_path=output_path_cluster+"_orient.geojson",
-        merged=True
+        output_path_m=output_path_cluster + "_orient_m.geojson",
     )
+
+    #PlantClusterDetector.detect_plant_rows_with_hough(output_path_cluster + "_orient_s.geojson")
 
     #PointCloudOps.assign_polygon_ids(output_path_cluster + ".geojson", output_path_cluster + "_col.geojson")
     #PointCloudOps.generate_centroid_circles(output_path_cluster + ".geojson", output_path_cluster + "_col_p.geojson")
