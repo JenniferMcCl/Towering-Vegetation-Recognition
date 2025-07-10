@@ -19,6 +19,7 @@ import rasterio
 
 from modules.point_cloud_ops import PointCloudOps
 from modules.plant_cluster_detector import PlantClusterDetector
+from modules.polygon_line_creator import PolygonLineCreator
 import modules.geo_position as geo
 
 
@@ -162,10 +163,14 @@ def main():
     #                                                       output_path_cluster+"_det_3.geojson",
     #                                                       k=3, linearity_threshold=0.85)
 
-    PlantClusterDetector.detect_oriented_lines_from_polygons(
+    PolygonLineCreator.detect_oriented_lines_from_polygons(
         geojson_path=output_path_cluster+".geojson",
         output_path=output_path_cluster+"_orient.geojson",
-        output_path_m=output_path_cluster + "_orient_m.geojson",
+        output_path_m=output_path_cluster + "_orient_m_5_15.geojson",
+        max_angle_diff=5.0,
+        max_dist=15.0,
+        line_single=True,
+        line_merged=True
     )
 
     #PlantClusterDetector.detect_plant_rows_with_hough(output_path_cluster + "_orient_s.geojson")
