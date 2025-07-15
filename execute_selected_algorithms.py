@@ -72,18 +72,6 @@ def convert_ply_to_las(data_path,data_path_new):
 
     las.write(data_path_new)
 
-
-def downsample_lidar_per_voxel(data_path, data_path_new, voxel_size):
-    # TODO: Check if this works
-    # Load your LAS or point cloud
-    pcd = o3d.io.read_point_cloud(data_path)  # or .pcd
-
-    # Voxel downsampling (adjust voxel_size for desired resolution)
-    downsampled = pcd.voxel_down_sample(voxel_size=voxel_size)
-
-    o3d.io.write_point_cloud(data_path_new, downsampled)
-
-
 def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg_path):
     #print(segment_lidar.__doc__)
 
@@ -121,71 +109,86 @@ def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg
 def main():
     parser = argparse.ArgumentParser()
 
-    input_lidar = "/home/mcclelland/application_data/1km_537_5930.las"
-    output_ply = "/home/mcclelland/application_data/1km_538_5930.ply"
-    input_lidar_aoi_crop = "/home/mcclelland/application_data/output/1km_538_5930_cropped.las"
-    input_lidar_aoi_downs = "/home/mcclelland/application_data/output/1km_538_5930_crop_downs_center.las"
-    example_lidar = "/home/mcclelland/application_data/pointcloud.las"
-    input_lidar_aoi_crop_2 = "/home/mcclelland/application_data/output/1km_537_5930_cropped.las"
-    input_lidar_aoi_crop_3 = "/home/mcclelland/application_data/output/1km_537_5930_crop_50m.las"
+    lidar_folder = "/home/mcclelland/application_data/digi_z_lidar/"
+    cropped_folder =  "/home/mcclelland/application_data/crop_output/"
+    experim_output_folder = "/home/mcclelland/application_data/experim_output/"
 
-    input_lidar_aoi_crop_n = "/home/mcclelland/application_data/output/1km_538_5930_crop_n.las"
-    input_lidar_aoi_crop_2_n = "/home/mcclelland/application_data/output/1km_537_5930_crop_n.las"
+    input_lidar = lidar_folder + "1km_537_5930.las"
+    output_ply = lidar_folder + "1km_538_5930.ply"
+    input_lidar_aoi_crop = cropped_folder + "1km_538_5930_cropped.las"
+    input_lidar_aoi_downs = cropped_folder + "1km_538_5930_crop_downs_center.las"
+    example_lidar = lidar_folder + "pointcloud.las"
+    input_lidar_aoi_crop_2 = cropped_folder + "1km_537_5930_cropped.las"
+    input_lidar_aoi_crop_3 = cropped_folder + "1km_537_5930_crop_50m.las"
 
+    input_lidar_aoi_crop_n = cropped_folder + "1km_538_5930_crop_n.las"
+    input_lidar_aoi_crop_2_n = cropped_folder + "1km_537_5930_crop_n.las"
+
+    # This is to normalize by interpolated DEM taking the pixel with ground class values 0
     #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop,input_lidar_aoi_crop_n)
     #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop_2, input_lidar_aoi_crop_2_n)
 
-    voxel_size = 0.15  # meters (e.g., ~15 cm)
-    downsampled_ptc = "/home/mcclelland/application_data/output/1km_538_5930_res_0.15.ply"
-    downsampled_las = "/home/mcclelland/application_data/output/1km_538_5930_res_0.15.ply"
+    lidar_lab_result = cropped_folder + "1km_538_5930_crop_seg_2_lab.tif"
+    lidar_seg_result = cropped_folder + "1km_538_5930_crop_seg_2.las"
+    lidar_ras_result = cropped_folder + "1km_538_5930_crop_seg_2_ras.tif"
+    example_lab_res = cropped_folder + "pointcloud_lab_2.tif"
+    example_seg_res = cropped_folder + "pointcloud_seg_2.las"
+    example_ras_res = cropped_folder + "pointcloud_ras_2.tif"
+    output_downs_class_geoj = cropped_folder + "1km_538_5930_crop_class"
+    output_downs_class_geoj_2 = cropped_folder + "1km_537_5930_crop_class"
+    output_downs_class_geoj_3 = cropped_folder + "1km_537_5930_crop_50m_class"
 
-    lidar_lab_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_2_lab.tif"
-    lidar_seg_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_2.las"
-    lidar_ras_result = "/home/mcclelland/application_data/output/1km_538_5930_crop_seg_2_ras.tif"
-    example_lab_res = "/home/mcclelland/application_data/output/pointcloud_lab_2.tif"
-    example_seg_res = "/home/mcclelland/application_data/output/pointcloud_seg_2.las"
-    example_ras_res = "/home/mcclelland/application_data/output/pointcloud_ras_2.tif"
-    output_downs_class_geoj = "/home/mcclelland/application_data/output/1km_538_5930_crop_class"
-    output_downs_class_geoj_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_class"
-    output_downs_class_geoj_3 = "/home/mcclelland/application_data/output/1km_537_5930_crop_50m_class"
+    output_path_cluster = experim_output_folder + "1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster_2 = experim_output_folder + "1km_537_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
 
-    poly = geo.transfer_geom("/home/mcclelland/application_data/cropped_boundary.geojson", 25832, 4326)
+    # This is to create either a las or geojson file where the points are colored by their given classification
+    #PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
 
-    #PointCloudOps.classify_and_color_las(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
-    output_path_cluster = "/home/mcclelland/application_data/output/1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
-    output_path_cluster_2 = "/home/mcclelland/application_data/output/1km_537_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
+    # This detects clusters with either DBSCAN or HDBSCN depending on the given parameters
+    # PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_n,
+    #                                                        output_path=output_path_cluster,
+    #                                                        eps=0.7,
+    #                                                        min_samples=70,
+    #                                                        use_height=False,
+    #                                                        all_classes=False,
+    #                                                        cluster_las=False,
+    #                                                        filter_height=True,
+    #                                                        concav_hull=True,
+    #                                                        epsg="25832",
+    #                                                        use_hdbscan=True,
+    #                                                        min_cluster_size=50)
 
-    #PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_n,output_path=output_path_cluster)
-    #PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_2_n,
-    #                                                       output_path=output_path_cluster_2)
-
-    #PlantClusterDetector.detect_linear_rows_from_centroids(output_path_cluster+".geojson" ,
-    #                                                       output_path_cluster+"_det_3.geojson",
-    #                                                       k=3, linearity_threshold=0.85)
-
-    PolygonLineCreator.detect_oriented_lines_from_polygons(
-        geojson_path=output_path_cluster+".geojson",
-        output_path=output_path_cluster+"_orient.geojson",
-        output_path_m=output_path_cluster + "_orient_m_5_15.geojson",
-        max_angle_diff=5.0,
-        max_dist=15.0,
-        line_single=True,
-        line_merged=True
-    )
-
-    #PlantClusterDetector.detect_plant_rows_with_hough(output_path_cluster + "_orient_s.geojson")
-
+    # Create geojson with ids for all polygons in given geojson
     #PointCloudOps.assign_polygon_ids(output_path_cluster + ".geojson", output_path_cluster + "_col.geojson")
+
+    # Create geojson with ids for all central points of polygons in given geojson
     #PointCloudOps.generate_centroid_circles(output_path_cluster + ".geojson", output_path_cluster + "_col_p.geojson")
 
-    #PointCloudOps.detect_plant_nearest_neighbors(input_lidar_aoi_crop)
+    # This removes large and connected polygons from given geojson and creates geojson of result.
+    PlantClusterDetector.remove_large_and_connected_polygons(output_path_cluster + ".geojson", 250, output_path_cluster + "_sm_polys.geojson",
+                                                             True)
 
-   # with rasterio.open(example_lab_res, 'r') as src:
-    #    image_rgb = src.read()
+    # This detects line like polygon from given geojson above and given size, with a given alpha and creates 2 output geojsons.
+    # 1. contains lines through all line like polygons detected, 2. contains all merged lines that are in given perpendicular
+    # and maximum distance to each other
+    PolygonLineCreator.detect_oriented_lines_from_polygons(
+       geojson_path=output_path_cluster+"_sm_polys.geojson",
+       output_path=output_path_cluster+"_sm_polys_ori_s_a2.3_l2.0.geojson",
+       output_path_m=output_path_cluster + "_sm_polys_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
+       max_angle_diff=5.0,
+       max_perp_diff=3.0,
+       max_dist=100.0,
+       alpha=2.3,
+       min_length=2.0,
+       line_single=True,
+       line_merged=True
+    )
 
+    # This is using the segment_sam library, contains a bug.
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
     #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
 
+    # This is to display a las file with open 3D either by RGB or contained classification
     #PointCloudOps.display_point_cloud(input_lidar_aoi_crop, "", False, class_column="classification")
 
     print("Success!")

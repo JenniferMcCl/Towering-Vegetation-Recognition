@@ -1,63 +1,74 @@
-
 import numpy as np
 import geopandas as gpd
 import math
 from shapely.geometry import  LineString, Point
 import json
 from sklearn.decomposition import PCA
-from typing import Dict, Tuple
-
 
 class PolygonLineCreator:
 
     @staticmethod
-    def angle_between_vectors_deg(v1, v2):
-        """Compute the smallest angle between two normalized 2D vectors in degrees, ignoring direction."""
-        dot = np.clip(np.dot(v1, v2), -1.0, 1.0)
-        angle = math.acos(dot)
-        angle_deg = np.degrees(angle)
-        return min(angle_deg, 180 - angle_deg)
+    def detect_oriented_lines_from_polygons(
+            geojson_path,
+            output_path="plant_row_lines.geojson",
+            output_path_m="plant_row_lines_m.geojson",
+            max_angle_diff=5.0,  # in degrees
+            max_perp_diff=5.0,  # in meters
+            max_dist=5.0,  # in meters
+            alpha=1.5,
+            min_length=0.0,
+            line_single=True,
+            line_merged=True
+    ):
+        line_polygons, centers, directions, lengths = PolygonLineCreator.get_elongated_polygons(geojson_path, alpha,
+                                                                                                min_length)
+
+        if len(centers) == 0:
+            print("No elongated polygons found.")
+            return
+        print(f"{len(line_polygons)} elongated polygons found.")
+
+        if line_single:
+            line_features = []
+            point_features = []
+
+            labels = np.arange(len(centers))
+            for line_id in labels:
+                line_feature, point_feature = PolygonLineCreator.get_single_lines(line_id, lengths, centers, directions)
+                line_features.append(line_feature)
+                point_features.append(point_feature)
+
+            PolygonLineCreator.create_json_from_features(line_features, point_features, output_path)
+
+        if line_merged:
+            line_features = []
+            point_features = []
+
+            labels = PolygonLineCreator.group_lines_by_angle_and_perpendicular_distance(
+                centers, directions, max_angle_diff=max_angle_diff,
+                max_perp_dist=max_perp_diff,
+                max_dist=max_dist
+            )
+
+            unique_labels = set(labels)
+            print(f"Detected {len(unique_labels) - (1 if -1 in labels else 0)} line groups")
+
+            for line_id in unique_labels:
+                if line_id == -1:
+                    continue
+                line_feature, point_feature = PolygonLineCreator.get_merged_lines(line_id, labels, lengths,
+                                                                                  centers, directions)
+
+                if line_feature is None:
+                    continue
+
+                line_features.append(line_feature)
+                point_features.append(point_feature)
+
+            PolygonLineCreator.create_json_from_features(line_features, point_features, output_path_m)
 
     @staticmethod
-    def is_ratio_suitable(poly, width, length, alpha):
-        elongation_ratio = length / width if width > 0 else 0
-        area = poly.area
-        bbox_area = length * width
-        min_required_ratio = alpha * (bbox_area / area)
-        return elongation_ratio < min_required_ratio
-
-    @staticmethod
-    def get_shortest_dist(j, distance_cache, length, center, direction, group):
-        half_len_j = length[j] / 2
-        line_j = LineString([
-            center[j] - direction[j] * half_len_j,
-            center[j] + direction[j] * half_len_j
-        ])
-
-        if j not in distance_cache:
-            distance_cache[j] = {}
-
-        min_dist = float("inf")
-
-        for gid in group:
-            key = tuple(sorted((j, gid)))  # Ensures (j, gid) == (gid, j)
-            if key in distance_cache:
-                dist = distance_cache[key]
-            else:
-                half_len_gid = length[gid] / 2
-                line_gid = LineString([
-                    center[gid] - direction[gid] * half_len_gid,
-                    center[gid] + direction[gid] * half_len_gid
-                ])
-                dist = min(line_j.distance(line_gid), line_gid.distance(line_j))
-                distance_cache[key] = dist  # Cache both directions with one key
-
-        min_dist = min(min_dist, dist)
-
-        return min_dist, distance_cache
-
-    @staticmethod
-    def get_elongated_polygons(geojson_path):
+    def get_elongated_polygons(geojson_path, alpha, min_length):
         gdf = gpd.read_file(geojson_path)
 
         line_polygons = []
@@ -67,6 +78,9 @@ class PolygonLineCreator:
 
         for poly in gdf.geometry:
             if poly.geom_type != "Polygon":
+                continue
+
+            if poly.area < min_length:
                 continue
 
             coords = np.array(poly.exterior.coords)
@@ -80,7 +94,7 @@ class PolygonLineCreator:
             length = 2 * np.sqrt(pca.explained_variance_[0])
             width = 2 * np.sqrt(pca.explained_variance_[1])
 
-            if PolygonLineCreator.is_ratio_suitable(poly, width, length, 2.5):
+            if length < min_length or PolygonLineCreator._ratio_not_suitable(poly, width, length, alpha):
                 continue
 
             orientation = pca.components_[0]
@@ -94,14 +108,17 @@ class PolygonLineCreator:
 
         return line_polygons, np.array(centers), np.array(directions), np.array(lengths)
 
-    
     @staticmethod
-    def group_lines_by_angle_and_distance(centers, directions, lengths, max_angle_diff=5.0, max_dist=5.0):
+    def group_lines_by_angle_and_perpendicular_distance(
+            centers,
+            directions,
+            max_angle_diff=5.0,
+            max_perp_dist=5.0,
+            max_dist=30.0):
+
         n = len(centers)
         groups = []
         visited = set()
-
-        distance_cache: Dict[Tuple[int, int], float] = {}
 
         for i in range(n):
             if i in visited:
@@ -112,23 +129,48 @@ class PolygonLineCreator:
             print(f"\nGroup {len(groups)} starting from polygon {i}")
 
             for j in range(n):
-                if j == i or j in visited:
+                if j == i:
                     continue
 
-                angle_diff = PolygonLineCreator.angle_between_vectors_deg(directions[i], directions[j])
+                center_distance = np.linalg.norm(centers[i] - centers[j])
+                if center_distance > max_dist:
+                    continue
+
+                # Angle similarity check
+                angle_diff = PolygonLineCreator._angle_between_vectors_deg(directions[i], directions[j])
                 if angle_diff > max_angle_diff:
                     continue
 
-                min_dist, distance_cache = PolygonLineCreator.get_shortest_dist(j, distance_cache, lengths, centers, directions, group)
+                # Perpendicular distance from j to line i
+                v_i = directions[i]
+                p0_i = centers[i]
+                pj = centers[j]
+                diff_j_to_i = pj - p0_i
+                proj_j_to_i = np.dot(diff_j_to_i, v_i) * v_i
+                perp_vector_j_to_i = diff_j_to_i - proj_j_to_i
+                perp_dist_j_to_i = np.linalg.norm(perp_vector_j_to_i)
 
-                if min_dist <= max_dist:
+                # Perpendicular distance from i to line j
+                v_j = directions[j]
+                p0_j = centers[j]
+                pi = centers[i]
+                diff_i_to_j = pi - p0_j
+                proj_i_to_j = np.dot(diff_i_to_j, v_j) * v_j
+                perp_vector_i_to_j = diff_i_to_j - proj_i_to_j
+                perp_dist_i_to_j = np.linalg.norm(perp_vector_i_to_j)
+
+                # Symmetric distance: maximum of both
+                perp_dist = min(perp_dist_j_to_i, perp_dist_i_to_j)
+
+                if perp_dist <= max_perp_dist:
                     group.append(j)
                     visited.add(j)
+                    print(f"  Added {j}: angle_diff={angle_diff:.2f}°, perp_dist={perp_dist:.2f}m")
 
             groups.append(group)
             print(f"→ Final group size: {len(group)}")
 
-        # Create a labels array
+        # Create labels
         labels = -np.ones(n, dtype=int)
         for group_id, group in enumerate(groups):
             for idx in group:
@@ -171,7 +213,7 @@ class PolygonLineCreator:
 
         idxs = np.where(labels == line_id)[0]
 
-        if len(idxs) < 2:
+        if len(idxs) < 1:
             return None, None
 
         cluster_centers = centers[idxs]
@@ -241,56 +283,47 @@ class PolygonLineCreator:
         print(f"Saved {len(line_features)} lines and {len(point_features)} points to {output_path}")
 
     @staticmethod
-    def detect_oriented_lines_from_polygons(
-            geojson_path,
-            output_path="plant_row_lines.geojson",
-            output_path_m="plant_row_lines_m.geojson",
-            max_angle_diff=5.0,  # in degrees
-            max_dist=5.0,  # in meters
-            line_single=True,
-            line_merged=True
-    ):
-        line_polygons, centers, directions, lengths = PolygonLineCreator.get_elongated_polygons(geojson_path)
+    def _angle_between_vectors_deg(v1, v2):
+        """Compute the smallest angle between two normalized 2D vectors in degrees, ignoring direction."""
+        dot = np.clip(np.dot(v1, v2), -1.0, 1.0)
+        angle = math.acos(dot)
+        angle_deg = np.degrees(angle)
+        return min(angle_deg, 180 - angle_deg)
 
-        if len(centers) == 0:
-            print("No elongated polygons found.")
-            return
-        print(f"{len(line_polygons)} elongated polygons found.")
+    @staticmethod
+    def _ratio_not_suitable(poly, width, length, alpha):
+        elongation_ratio = length / width if width > 0 else 0
+        area = poly.area
+        bbox_area = length * width
+        min_required_ratio = alpha * (bbox_area / area)
+        return elongation_ratio < min_required_ratio
 
-        if line_single:
-            line_features = []
-            point_features = []
+    @staticmethod
+    def _get_shortest_dist(j, distance_cache, length, center, direction, group):
+        half_len_j = length[j] / 2
+        line_j = LineString([
+            center[j] - direction[j] * half_len_j,
+            center[j] + direction[j] * half_len_j
+        ])
 
-            labels = np.arange(len(centers))
-            for line_id in labels:
-                line_feature, point_feature = PolygonLineCreator.get_single_lines(line_id, lengths, centers, directions)
-                line_features.append(line_feature)
-                point_features.append(point_feature)
+        if j not in distance_cache:
+            distance_cache[j] = {}
 
-            PolygonLineCreator.create_json_from_features(line_features, point_features, output_path)
+        min_dist = float("inf")
 
-        if line_merged:
-            line_features = []
-            point_features = []
+        for gid in group:
+            key = tuple(sorted((j, gid)))  # Ensures (j, gid) == (gid, j)
+            if key in distance_cache:
+                dist = distance_cache[key]
+            else:
+                half_len_gid = length[gid] / 2
+                line_gid = LineString([
+                    center[gid] - direction[gid] * half_len_gid,
+                    center[gid] + direction[gid] * half_len_gid
+                ])
+                dist = min(line_j.distance(line_gid), line_gid.distance(line_j))
+                distance_cache[key] = dist  # Cache both directions with one key
 
-            labels = PolygonLineCreator.group_lines_by_angle_and_distance(
-                centers, directions, lengths,
-                max_angle_diff=max_angle_diff,
-                max_dist=max_dist,
-            )
-            unique_labels = set(labels)
-            print(f"Detected {len(unique_labels) - (1 if -1 in labels else 0)} line groups")
+        min_dist = min(min_dist, dist)
 
-            for line_id in unique_labels:
-                if line_id == -1:
-                    continue
-                line_feature, point_feature = PolygonLineCreator.get_merged_lines(line_id, labels, lengths,
-                                                                                    centers, directions)
-
-                if line_feature is None:
-                    continue
-
-                line_features.append(line_feature)
-                point_features.append(point_feature)
-
-            PolygonLineCreator.create_json_from_features(line_features, point_features, output_path_m)
+        return min_dist, distance_cache

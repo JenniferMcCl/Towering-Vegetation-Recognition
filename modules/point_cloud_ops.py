@@ -218,7 +218,7 @@ class PointCloudOps:
         return feature_collection
 
     @staticmethod
-    def classify_and_color_las(
+    def classify_and_color(
             las_path: str,
             output_type: str,
             output_path: str
