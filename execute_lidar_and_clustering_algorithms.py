@@ -20,7 +20,7 @@ import rasterio
 from modules.point_cloud_ops import PointCloudOps
 from modules.plant_cluster_detector import PlantClusterDetector
 from modules.polygon_line_creator import PolygonLineCreator
-import modules.geo_position as geo
+from modules.las_to_file_creator import LasToFileCreator
 
 
 def convert_las_to_ply(data_path, data_path_new):
@@ -113,7 +113,7 @@ def main():
     cropped_folder =  "/home/mcclelland/application_data/crop_output/"
     experim_output_folder = "/home/mcclelland/application_data/experim_output/"
 
-    input_lidar = lidar_folder + "1km_537_5930.las"
+    input_lidar = lidar_folder + "1km_538_5930.las"
     output_ply = lidar_folder + "1km_538_5930.ply"
     input_lidar_aoi_crop = cropped_folder + "1km_538_5930_cropped.las"
     input_lidar_aoi_downs = cropped_folder + "1km_538_5930_crop_downs_center.las"
@@ -123,6 +123,8 @@ def main():
 
     input_lidar_aoi_crop_n = cropped_folder + "1km_538_5930_crop_n.las"
     input_lidar_aoi_crop_2_n = cropped_folder + "1km_537_5930_crop_n.las"
+
+    input_lidar_aoi_trees = cropped_folder + "1km_537_5931_crop_sin_trees_2.las"
 
     # This is to normalize by interpolated DEM taking the pixel with ground class values 0
     #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop,input_lidar_aoi_crop_n)
@@ -140,6 +142,9 @@ def main():
 
     output_path_cluster = experim_output_folder + "1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
     output_path_cluster_2 = experim_output_folder + "1km_537_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
+
+    # This is to create a png from las file rgb values
+    LasToFileCreator.las_to_topview_png(input_lidar_aoi_trees, input_lidar_aoi_trees.replace(".las", "") + "_d_5.png", True, 5.0)
 
     # This is to create either a las or geojson file where the points are colored by their given classification
     #PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
