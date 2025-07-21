@@ -41,7 +41,9 @@ def main_execution():
 
     sample_las_trees = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
     sample_tiff_output = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.tiff"
+    sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/hamburg2.tiff"
     output_path_det = folder + "1km_537_5931_crop_sin_trees_2_t_det_100_15.png"
+    output_path_det = "/home/mcclelland/application_data/more_kacheln/results/hamburg2_det_100_15.png"
     #LasToFileCreator.las_to_geotiff(sample_las_trees, sample_tiff_output, gamma=1.0, smooth_shadows=False, smoothing_sigma=1.5)
 
     # Paths to example deepforest data
