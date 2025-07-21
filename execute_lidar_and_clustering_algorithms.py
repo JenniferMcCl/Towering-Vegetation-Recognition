@@ -124,6 +124,8 @@ def main():
     input_lidar_aoi_crop_n = cropped_folder + "1km_538_5930_crop_n.las"
     input_lidar_aoi_crop_2_n = cropped_folder + "1km_537_5930_crop_n.las"
 
+    input_lidar_merged = lidar_folder + "altes_land.las"
+
     input_lidar_aoi_trees = cropped_folder + "1km_537_5931_crop_sin_trees_2.las"
 
     # This is to normalize by interpolated DEM taking the pixel with ground class values 0
@@ -141,17 +143,17 @@ def main():
     output_downs_class_geoj_3 = cropped_folder + "1km_537_5930_crop_50m_class"
 
     output_path_cluster = experim_output_folder + "1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
-    output_path_cluster_2 = experim_output_folder + "1km_537_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster_2 = experim_output_folder + "altes_land_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
 
     # This is to create a png from las file rgb values
-    LasToFileCreator.las_to_topview_png(input_lidar_aoi_trees, input_lidar_aoi_trees.replace(".las", "") + "_d_5.png", True, 5.0)
+    #LasToFileCreator.las_to_topview_png(input_lidar_aoi_trees, input_lidar_aoi_trees.replace(".las", "") + "_d_5.png", True, 5.0)
 
     # This is to create either a las or geojson file where the points are colored by their given classification
     #PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
 
-    # This detects clusters with either DBSCAN or HDBSCN depending on the given parameters
-    # PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_crop_n,
-    #                                                        output_path=output_path_cluster,
+    #This detects clusters with either DBSCAN or HDBSCN depending on the given parameters
+    # PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_merged,
+    #                                                        output_path=output_path_cluster_2,
     #                                                        eps=0.7,
     #                                                        min_samples=70,
     #                                                        use_height=False,
