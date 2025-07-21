@@ -1,6 +1,4 @@
 import laspy
-import numpy as np
-import matplotlib.pyplot as plt
 import os
 from PIL import Image
 import numpy as np
@@ -10,6 +8,8 @@ from skimage.exposure import match_histograms
 import rasterio
 from rasterio.transform import from_origin
 from scipy.ndimage import gaussian_filter
+from scipy.interpolate import griddata
+
 
 class LasToFileCreator:
 
@@ -298,3 +298,178 @@ class LasToFileCreator:
             plt.show()
 
         print("\n✅ Comparison complete. Please paste the output here.")
+
+    @staticmethod
+    def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, resolution=0.2, include_height=True, include_vi=True):
+        las = laspy.read(las_path)
+        x, y, z = las.x, las.y, las.z
+
+        # RGB in 0-65535 or 0-255 depending on LAS version
+        red = las.red.astype(np.float32)
+        green = las.green.astype(np.float32)
+        blue = las.blue.astype(np.float32)
+
+        # Normalize to 0-255
+        if red.max() > 255:
+            red = (red / 65535.0) * 255
+            green = (green / 65535.0) * 255
+            blue = (blue / 65535.0) * 255
+
+        x_min, y_min = x.min(), y.min()
+        x_max, y_max = x.max(), y.max()
+
+        width = int(np.ceil((x_max - x_min) / resolution))
+        height = int(np.ceil((y_max - y_min) / resolution))
+
+        transform = from_origin(x_min, y_max, resolution, resolution)
+
+        # Initialize rasters (with NaNs or 0)
+        raster_r = np.full((height, width), np.nan, dtype=np.float32)
+        raster_g = np.full((height, width), np.nan, dtype=np.float32)
+        raster_b = np.full((height, width), np.nan, dtype=np.float32)
+        raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
+
+        col_indices = np.floor((x - x_min) / resolution).astype(int)
+        row_indices = np.floor((y_max - y) / resolution).astype(int)
+
+        # Fill rasters: for simplicity, store RGB of max Z point per pixel
+        for col, row, r, g, b, z_val in zip(col_indices, row_indices, red, green, blue, z):
+            if 0 <= row < height and 0 <= col < width:
+                if np.isnan(raster_z[row, col]) or z_val > raster_z[row, col]:
+                    raster_r[row, col] = r
+                    raster_g[row, col] = g
+                    raster_b[row, col] = b
+                    if include_height:
+                        raster_z[row, col] = z_val
+
+        # Replace NaNs
+        #raster_r = np.nan_to_num(raster_r, nan=0.0).astype(np.uint8)
+        #raster_g = np.nan_to_num(raster_g, nan=0.0).astype(np.uint8)
+        #raster_b = np.nan_to_num(raster_b, nan=0.0).astype(np.uint8)
+
+        raster_r = LasToFileCreator.interpolate_nans(raster_r)
+        raster_g = LasToFileCreator.interpolate_nans(raster_g)
+        raster_b = LasToFileCreator.interpolate_nans(raster_b)
+
+        if include_height:
+            #raster_z = np.nan_to_num(raster_z, nan=0.0).astype(np.float32)
+            raster_z = LasToFileCreator.interpolate_nans(raster_z)
+
+        veg_indexies = {}
+        if include_vi:
+            veg_indexies = LasToFileCreator.calculate_vegetation_indices(raster_r, raster_g, raster_b)
+
+        # Write GeoTIFF
+        bands_count = 4 + len (veg_indexies) if include_height else 3 + len (veg_indexies)
+
+        os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
+        with rasterio.open(
+                output_tiff_path,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=bands_count,
+                dtype=rasterio.uint8 if not include_height else rasterio.float32,
+                crs='EPSG:25832',
+                transform=transform
+        ) as dst:
+            dst.write(raster_r, 1)
+            dst.update_tags(1, description='Red')
+            dst.write(raster_g, 2)
+            dst.update_tags(2, description='Green')
+            dst.write(raster_b, 3)
+            dst.update_tags(3, description='Blue')
+
+            if include_height:
+                # Rasterio requires same dtype across bands unless explicitly handled, so write height separately if needed
+                dst.write(raster_z.astype(rasterio.float32), 4)
+                dst.update_tags(4, description='Height (max Z)')
+
+            if include_vi:
+                # Start after height band if included, else after RGB
+                start_band = 4 if not include_height else 5
+
+                for idx_name, idx_array in veg_indexies.items():
+                    dst.write(idx_array.astype(rasterio.float32), start_band)
+                    dst.update_tags(start_band, description=f'{idx_name} vegetation index')
+                    start_band += 1
+
+        print(f"✅ Saved {bands_count}-band GeoTIFF to {output_tiff_path}")
+
+
+    @staticmethod
+    def calculate_vegetation_indices(r, g, b, r_lambda1=None, r_lambda2=None, r_lambda3=None):
+        """
+        Calculate various vegetation indices from R, G, B arrays.
+
+        Parameters:
+        r, g, b: numpy arrays (same shape) representing Red, Green, and Blue reflectances.
+        r_lambda1, r_lambda2, r_lambda3: numpy arrays or None (same shape). Needed for MS-VIs.
+
+        Returns:
+        Dictionary of vegetation indices, each as a numpy array.
+        """
+        epsilon = 1e-10  # to avoid division by zero
+
+        # RGB-VIs
+        vdvi = (2 * g - r - b) / (2 * g + r + b + epsilon)
+        ngrdi = (g - r) / (g + r + epsilon)
+        vari = (g - r) / (g + r - b + epsilon)
+        grri = g / (r + epsilon)
+        a = 0.667
+        veg = g / (np.power(r, a) * np.power(b, (1 - a)) + epsilon)
+        mgrvi = (g ** 2 - r ** 2) / (g ** 2 + r ** 2 + epsilon)
+
+        # MS-VIs (only calculated if appropriate bands provided)
+        indices = {
+            'VDVI': vdvi,
+            'NGRDI': ngrdi,
+            'VARI': vari,
+            'GRRI': grri,
+            'VEG': veg,
+            'MGRVI': mgrvi
+        }
+
+        if r_lambda1 is not None and r_lambda2 is not None:
+            ndsi = (r_lambda1 - r_lambda2) / (r_lambda1 + r_lambda2 + epsilon)
+            sr = r_lambda1 / (r_lambda2 + epsilon)
+            indices['NDSI'] = ndsi
+            indices['SR'] = sr
+
+            if r_lambda3 is not None:
+                mndsi = (r_lambda1 - r_lambda2) / (r_lambda1 - r_lambda3 + epsilon)
+                indices['MNDSI'] = mndsi
+
+        return indices
+
+    @staticmethod
+    def interpolate_nans(arr):
+        """
+        Interpolates NaN values in a 2D numpy array using griddata.
+
+        Parameters:
+        arr : 2D numpy array (with NaNs)
+
+        Returns:
+        arr_filled : 2D numpy array (with NaNs interpolated)
+        """
+        x, y = np.meshgrid(np.arange(arr.shape[1]), np.arange(arr.shape[0]))
+        mask = ~np.isnan(arr)
+
+        # Interpolate over NaN positions
+        arr_filled = griddata(
+            (x[mask], y[mask]),  # known points
+            arr[mask],  # known values
+            (x[~mask], y[~mask]),  # points to interpolate
+            method='linear'
+        )
+
+        # Replace NaNs in original array
+        arr_out = arr.copy()
+        arr_out[~mask] = arr_filled
+
+        return arr_out
+
+
+
