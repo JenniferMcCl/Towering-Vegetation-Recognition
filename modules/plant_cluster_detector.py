@@ -11,6 +11,7 @@ from sklearn.neighbors import NearestNeighbors
 import hdbscan
 from scipy.interpolate import RegularGridInterpolator, griddata
 import matplotlib.pyplot as plt
+import time
 
 
 class PlantClusterDetector:
@@ -49,6 +50,9 @@ class PlantClusterDetector:
         :param use_hdbscan: Use HDBSCAN instead of DBSCAN.
         :param min_cluster_size: Minimum cluster size (HDBSCAN).
         """
+        # Measure processing time
+        start_time = time.time()
+
         las = laspy.read(las_path)
         points = np.vstack((las.x, las.y, las.z)).T
         classifications = las.classification
@@ -90,6 +94,11 @@ class PlantClusterDetector:
                 epsg=epsg,
                 output_path=output_path
             )
+
+        end_time = time.time()
+        elapsed_time = end_time - start_time
+
+        print(f"⏱️ Processing time: {elapsed_time:.2f} seconds")
 
     @staticmethod
     def create_normalized_las(old_las_path, new_las_path):
