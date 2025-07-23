@@ -28,7 +28,7 @@ class PlantClusterDetector:
             min_samples=70,
             use_height=False,
             all_classes=True,
-            cluster_las=False,
+            create_geojson=False,
             filter_height=True,
             concav_hull=True,
             epsg="25832",
@@ -62,7 +62,7 @@ class PlantClusterDetector:
         if not all_classes:
             mask &= np.isin(classifications, [3, 4, 5])
         if filter_height:
-            mask &= (points[:, 2] > 0.5) & (points[:, 2] < 100.0)
+            mask &= (points[:, 2] > 0.3) & (points[:, 2] < 100.0)
 
         filtered_points = points[mask]
         filtered_indices = original_indices[mask]
@@ -79,14 +79,13 @@ class PlantClusterDetector:
         n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
         print(f"✅ Detected {n_clusters} clusters (excluding noise)")
 
-        if cluster_las:
-            PlantClusterDetector._write_clustered_las(
-                las=las,
-                filtered_indices=filtered_indices,
-                labels=labels,
-                output_path=output_path
-            )
-        else:
+        PlantClusterDetector._write_clustered_las(
+            las=las,
+            filtered_indices=filtered_indices,
+            labels=labels,
+            output_path=output_path
+        )
+        if create_geojson:
             PlantClusterDetector._write_clusters_to_geojson(
                 filtered_points=filtered_points,
                 labels=labels,
@@ -131,6 +130,11 @@ class PlantClusterDetector:
 
         coords_xy = np.vstack((las.y, las.x)).T
         ground_z = interp(coords_xy)
+
+        invalid = np.isnan(ground_z)
+        print(f"Invalid ground_z points: {np.sum(invalid)}")
+        ground_z[invalid] = 0  # Or some fallback value like minimum ground level
+
         las.z = las.z - ground_z
 
         las.write(new_las_path)
@@ -251,3 +255,34 @@ class PlantClusterDetector:
         new_distances, new_indices = new_nbrs.kneighbors(filtered_coords)
 
         return filtered_coords, new_distances, new_indices
+
+    @staticmethod
+    def adjust_hdbscan_params(original_min_cluster_size, original_min_samples,
+                              original_voxel_size, new_voxel_size):
+        """
+        Scale HDBSCAN parameters inversely with voxel size increase.
+
+        Parameters:
+            original_min_cluster_size (int): Baseline min_cluster_size.
+            original_min_samples (int): Baseline min_samples.
+            original_voxel_size (float): Original voxel size (meters).
+            new_voxel_size (float): New voxel size (meters).
+
+        Returns:
+            (int, int): Adjusted min_cluster_size, min_samples.
+        """
+        voxel_scale_factor = (new_voxel_size / original_voxel_size) ** 3  # 3D density scaling
+
+        # Parameters should shrink as density drops
+        scaling_factor = 1 / voxel_scale_factor
+
+        # Avoid shrinking too small
+        min_factor = 0.1  # Tune this safeguard as needed
+        scaling_factor = max(scaling_factor, min_factor)
+
+        new_min_cluster_size = max(2, int(original_min_cluster_size * scaling_factor))
+        new_min_samples = max(2, int(original_min_samples * scaling_factor))
+
+        return new_min_cluster_size, new_min_samples
+
+
