@@ -1,0 +1,229 @@
+import os
+import time
+import numpy as np
+import pandas as pd
+import laspy
+import torch
+import torch.nn.functional as F
+import dask.dataframe as dd
+import rasterio
+from rasterio.transform import from_origin
+
+
+class GeoTiffCreator:
+    """
+    A utility class for converting LAS point clouds to GeoTIFF raster images
+    using RGB and height data with optional interpolation and vegetation index computation.
+    """
+
+    @staticmethod
+    def las_to_geotiff(
+        las_path: str,
+        output_tiff_path: str,
+        downscale: bool = True,
+        down_scale_factor: float = 1.0,
+        include_height: bool = True,
+        include_vi: bool = True,
+        interpolate: bool = True
+    ):
+        """
+        Main method to convert a LAS file to a multi-band GeoTIFF image.
+        """
+
+        start = time.time()
+        print("Starting LAS to GeoTIFF conversion")
+
+        # Step 1: Read LAS
+        las = laspy.read(las_path)
+        x, y, z = las.x, las.y, las.z
+        points = np.vstack((las.x, las.y, las.z)).T
+        classification = las.classification
+        red, green, blue = las.red.astype(np.float32), las.green.astype(np.float32), las.blue.astype(np.float32)
+        print(f"LAS file read ({time.time() - start:.2f}s)")
+        print(f"Amount points read: {len(points)}")
+
+        # Step 2: Normalize RGB if needed
+        if red.max() > 255:
+            red = (red / 65535.0) * 255
+            green = (green / 65535.0) * 255
+            blue = (blue / 65535.0) * 255
+
+        # Step 3: Coordinate shifting & grid definition
+        x_shifted = x - x.min()
+        y_shifted = y - y.min()
+        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
+
+        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
+        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
+        print(f"Output raster size: {width} x {height}")
+
+        row = height - (y_shifted / pixel_size).astype(int) - 1
+        col = (x_shifted / pixel_size).astype(int)
+
+        # Step 4: Raster initialization
+        raster_r = np.full((height, width), np.nan, dtype=np.float32)
+        raster_g = np.full((height, width), np.nan, dtype=np.float32)
+        raster_b = np.full((height, width), np.nan, dtype=np.float32)
+        raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
+        raster_r[row, col], raster_g[row, col], raster_b[row, col] = red, green, blue
+        if include_height:
+            raster_z[row, col] = z
+
+        print(f"Initial rasters created ({time.time() - start:.2f}s)")
+
+        create_mask = True
+
+        if create_mask:
+
+            # Step 5: Create classification mask
+            class_array = np.full((height, width), np.nan, dtype=np.float32)
+            class_array[row, col] = classification
+            valid_classes = {3, 4, 5}
+            valid_mask = np.isin(class_array, list(valid_classes))
+            invalid_mask = ~valid_mask
+
+        # Step 6: Raster aggregation via Pandas (keep highest Z per pixel)
+        pdf = pd.DataFrame({
+            "row": row,
+            "col": col,
+            "r": red,
+            "g": green,
+            "b": blue,
+            "z": z
+        })
+        pdf = pdf.dropna(subset=["z"])
+        pdf["z"] = pdf["z"].map(GeoTiffCreator.extract_scalar_z)
+        df_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
+
+        raster_r[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["r"]
+        raster_g[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["g"]
+        raster_b[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["b"]
+        if include_height:
+            raster_z[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["z"]
+        print(f"Rasters filled using max Z per pixel ({time.time() - start:.2f}s)")
+
+        # Step 7: Calculate vegetation indices
+        vi_bands = {}
+        if include_vi:
+            vi_bands = GeoTiffCreator.calculate_vegetation_indices(raster_r, raster_g, raster_b)
+            print(f"Vegetation indices calculated ({time.time() - start:.2f}s)")
+
+        # Step 8: Interpolate NaNs
+        if interpolate:
+            raster_r = GeoTiffCreator.interpolate_nans_pytorch(raster_r)
+            raster_g = GeoTiffCreator.interpolate_nans_pytorch(raster_g)
+            raster_b = GeoTiffCreator.interpolate_nans_pytorch(raster_b)
+            if include_height:
+                raster_z = GeoTiffCreator.interpolate_nans_pytorch(raster_z)
+            print(f" Interpolation completed ({time.time() - start:.2f}s)")
+
+        if create_mask:
+            # Step 9: Mask out invalid areas
+            raster_r[invalid_mask] = np.nan
+            raster_g[invalid_mask] = np.nan
+            raster_b[invalid_mask] = np.nan
+            if include_height:
+                raster_z[invalid_mask] = np.nan
+
+        # Step 10: Write to GeoTIFF
+        os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
+        band_count = 3 + int(include_height) + len(vi_bands)
+        band_dtype = rasterio.float32 if include_height or include_vi else rasterio.uint8
+        transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
+
+        with rasterio.open(
+            output_tiff_path,
+            'w',
+            driver='GTiff',
+            height=height,
+            width=width,
+            count=band_count,
+            dtype=band_dtype,
+            crs='EPSG:25832',
+            transform=transform,
+            nodata=np.nan
+        ) as dst:
+            dst.write(np.clip(raster_r, 0, 255).astype(np.uint8), 1)
+            dst.update_tags(1, description='Red')
+            dst.write(np.clip(raster_g, 0, 255).astype(np.uint8), 2)
+            dst.update_tags(2, description='Green')
+            dst.write(np.clip(raster_b, 0, 255).astype(np.uint8), 3)
+            dst.update_tags(3, description='Blue')
+
+            idx = 4
+            if include_height:
+                dst.write(raster_z.astype(rasterio.float32), idx)
+                dst.update_tags(idx, description='Height (max Z)')
+                idx += 1
+
+            for name, band in vi_bands.items():
+                dst.write(band.astype(rasterio.float32), idx)
+                dst.update_tags(idx, description=name)
+                idx += 1
+
+        print(f"GeoTIFF saved: {output_tiff_path} ({time.time() - start:.2f}s)")
+
+    @staticmethod
+    def extract_scalar_z(val):
+        if isinstance(val, (np.ndarray, list, laspy.point.dims.ScaledArrayView)):
+            return float(val[0]) if len(val) > 0 else np.nan
+        return float(val)
+
+    @staticmethod
+    def interpolate_nans_pytorch(arr_np):
+        # Step 1: Make a copy and ensure all invalids (0 or nan) are treated as missing
+        arr = np.copy(arr_np)
+
+        # Mask for valid data: values not nan and not 0
+        mask = (~np.isnan(arr))
+
+        print(f"Input shape: {arr.shape}")
+        print(f"Valid data points: {np.count_nonzero(mask)} / {arr.size}")
+
+        if np.count_nonzero(mask) < 3:
+            print("Not enough data to interpolate. Skipping.")
+            return arr_np  # return original if too little data
+
+        # Replace invalids (NaN or 0) with NaN for interpolation
+        arr[~mask] = np.nan
+
+        H, W = arr.shape
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        # Convert to tensors
+        arr_tensor = torch.tensor(arr, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(
+            0)
+        weight_mask = torch.tensor(mask.astype(np.float32), device=device).unsqueeze(0).unsqueeze(0)
+
+        # Create interpolation grid
+        yy, xx = torch.meshgrid(
+            torch.linspace(-1, 1, H, device=device),
+            torch.linspace(-1, 1, W, device=device),
+            indexing='ij'
+        )
+        grid = torch.stack((xx, yy), dim=-1).unsqueeze(0)
+
+        # Interpolate
+        interp = F.grid_sample(arr_tensor * weight_mask, grid, mode='bilinear', padding_mode='zeros',
+                               align_corners=True)
+        interp_weights = F.grid_sample(weight_mask, grid, mode='bilinear', padding_mode='zeros', align_corners=True)
+
+        # Avoid division by zero
+        interp_weights[interp_weights == 0] = 1.0
+        result = (interp / interp_weights).squeeze().cpu().numpy()
+
+        print(f"Interpolation complete. Remaining NaNs: {np.isnan(result).sum()}")
+        return result
+
+    @staticmethod
+    def calculate_vegetation_indices(r, g, b):
+        epsilon = 1e-10
+        indices = {
+            "VDVI": (2 * g - r - b) / (2 * g + r + b + epsilon),
+            "NGRDI": (g - r) / (g + r + epsilon),
+            "VARI": (g - r) / (g + r - b + epsilon),
+            "GRRI": g / (r + epsilon),
+            "VEG": g / ((r ** 0.667) * (b ** (1 - 0.667)) + epsilon),
+            "MGRVI": (g ** 2 - r ** 2) / (g ** 2 + r ** 2 + epsilon)
+        }
+        return indices
