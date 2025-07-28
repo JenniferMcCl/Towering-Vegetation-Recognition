@@ -441,7 +441,7 @@ class LasToFileCreator:
         print(f"✅ Saved {band_count}-band GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def calculate_vegetation_indices_old(r, g, b, r_lambda1=None, r_lambda2=None, r_lambda3=None):
+    def calculate_vegetation_indices_old(r, g, b):
         """
         Calculate various vegetation indices from R, G, B arrays.
 
@@ -473,45 +473,7 @@ class LasToFileCreator:
             'MGRVI': mgrvi
         }
 
-        if r_lambda1 is not None and r_lambda2 is not None:
-            ndsi = (r_lambda1 - r_lambda2) / (r_lambda1 + r_lambda2 + epsilon)
-            sr = r_lambda1 / (r_lambda2 + epsilon)
-            indices['NDSI'] = ndsi
-            indices['SR'] = sr
-
-            if r_lambda3 is not None:
-                mndsi = (r_lambda1 - r_lambda2) / (r_lambda1 - r_lambda3 + epsilon)
-                indices['MNDSI'] = mndsi
-
         return indices
-
-    @staticmethod
-    def interpolate_nans_old(arr):
-        """
-        Interpolates NaN values in a 2D numpy array using griddata.
-
-        Parameters:
-        arr : 2D numpy array (with NaNs)
-
-        Returns:
-        arr_filled : 2D numpy array (with NaNs interpolated)
-        """
-        x, y = np.meshgrid(np.arange(arr.shape[1]), np.arange(arr.shape[0]))
-        mask = ~np.isnan(arr)
-
-        # Interpolate over NaN positions
-        arr_filled = griddata(
-            (x[mask], y[mask]),  # known points
-            arr[mask],  # known values
-            (x[~mask], y[~mask]),  # points to interpolate
-            method='linear'
-        )
-
-        # Replace NaNs in original array
-        arr_out = arr.copy()
-        arr_out[~mask] = arr_filled
-
-        return arr_out
 
     @staticmethod
     def predictions_to_geospatial(predictions, raster_path):
@@ -539,6 +501,7 @@ class LasToFileCreator:
 
         return gdf, transform
 
+    # These are methods working on dash arrays, not tested
     @staticmethod
     def las_to_geotiff_dask(las_path, output_tiff_path, resolution=1.0, include_height=True, include_vi=True,
                             crs="EPSG:25832"):
