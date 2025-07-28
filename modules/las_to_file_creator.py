@@ -10,6 +10,9 @@ from scipy.ndimage import gaussian_filter
 from scipy.interpolate import griddata
 import shapely
 
+import torch
+import torch.nn.functional as F
+
 import numpy as np
 import geopandas as gpd
 import pandas as pd
@@ -327,33 +330,44 @@ class LasToFileCreator:
             green = (green / 65535.0) * 255
             blue = (blue / 65535.0) * 255
 
+        # Shift coordinates
         x_min, y_min = x.min(), y.min()
-        x_max, y_max = x.max(), y.max()
+        x_shifted = x - x_min
+        y_shifted = y - y_min
 
-        width = int(np.ceil((x_max - x_min) / resolution))
-        height = int(np.ceil((y_max - y_min) / resolution))
+        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
 
-        print("Las Data read.")
+        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
+        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
 
-        transform = from_origin(x_min, y_max, resolution, resolution)
+        print(f"Output image: {width} x {height} pixels")
 
-        print("Las Data transformed.")
+        col = (x_shifted / pixel_size).astype(int)
+        row = height - (y_shifted / pixel_size).astype(int) - 1
 
-        # Create rasters
         raster_r = np.full((height, width), np.nan, dtype=np.float32)
         raster_g = np.full((height, width), np.nan, dtype=np.float32)
         raster_b = np.full((height, width), np.nan, dtype=np.float32)
         raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
 
-        col_indices = np.floor((x - x_min) / resolution).astype(int)
-        row_indices = np.floor((y_max - y) / resolution).astype(int)
+        raster_r[row, col] = red
+        raster_g[row, col] = green
+        raster_b[row, col] = blue
+        raster_z[row, col] = z if include_height else None
+
         classification_masked = np.full((height, width), np.nan, dtype=np.uint8)
         classification_masked[row, col] = classification
         valid_classes = {3, 4, 5}
-        mask = np.isin(classification, list(valid_classes))
+        mask = np.isin(classification_masked, list(valid_classes))
         invalid_mask = ~mask
 
+        transform = from_origin(x_min, y_min + pixel_size * height, pixel_size, pixel_size)
+
         print("Raster created. Las Data transformed. Mask created.")
+
+        col_indices = (x_shifted / pixel_size).astype(int)
+        row_indices = height - (y_shifted / pixel_size).astype(int) - 1
+
         # Create a regular pandas DataFrame first
         pdf = pd.DataFrame({
             "row": row_indices,
@@ -672,14 +686,18 @@ class LasToFileCreator:
         known_points = np.vstack([x[mask].ravel(), y[mask].ravel()]).T
         known_values = arr[mask].ravel()
         points_to_interpolate = np.vstack([x[~mask].ravel(), y[~mask].ravel()]).T
+
         if known_points.shape[0] < 3 or points_to_interpolate.shape[0] == 0:
             print("Not enough data to interpolate. Returning original array.")
             return arr
+
         interpolated_values = griddata(known_points, known_values, points_to_interpolate, method='linear')
         arr_out = arr.copy()
         arr_out[~mask] = interpolated_values
         arr_out = np.nan_to_num(arr_out, nan=0)
         return arr_out
+
+
 
 
 
