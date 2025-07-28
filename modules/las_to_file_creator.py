@@ -365,16 +365,15 @@ class LasToFileCreator:
         })
 
         if include_height:
-            pdf["z"] = pdf["z"].apply(lambda x: x[0] if isinstance(x, (list, np.ndarray)) else x)
+            pdf["z"] = pdf["z"].apply(
+                lambda x: float(x[0]) if isinstance(x, (list, np.ndarray, laspy.point.dims.ScaledArrayView)) else float(
+                    x))
 
             # Keep only the highest point (max z) per (row, col)
             df_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
-
-        # Fill raster
-        raster_r[df_max["row"], df_max["col"]] = df_max["r"]
-        raster_g[df_max["row"], df_max["col"]] = df_max["g"]
-        raster_b[df_max["row"], df_max["col"]] = df_max["b"]
-        if include_height:
+            raster_r[df_max["row"], df_max["col"]] = df_max["r"]
+            raster_g[df_max["row"], df_max["col"]] = df_max["g"]
+            raster_b[df_max["row"], df_max["col"]] = df_max["b"]
             raster_z[df_max["row"], df_max["col"]] = df_max["z"]
 
         print("Raster filled.")
