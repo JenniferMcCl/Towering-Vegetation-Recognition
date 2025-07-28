@@ -21,7 +21,7 @@ class GeoTiffCreator:
         las_path: str,
         output_tiff_path: str,
         downscale: bool = True,
-        down_scale_factor: float = 1.0,
+        down_scale_factor: float = 0.5,
         include_height: bool = True,
         include_vi: bool = True,
         interpolate: bool = True
@@ -65,16 +65,17 @@ class GeoTiffCreator:
         raster_g = np.full((height, width), np.nan, dtype=np.float32)
         raster_b = np.full((height, width), np.nan, dtype=np.float32)
         raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
+        raster_class = np.full((height, width), np.nan, dtype=np.int8)
         raster_r[row, col], raster_g[row, col], raster_b[row, col] = red, green, blue
+        raster_class[row, col] = classification.array
         if include_height:
             raster_z[row, col] = z
 
         print(f"Initial rasters created ({time.time() - start:.2f}s)")
 
-        create_mask = True
+        create_mask = False
 
         if create_mask:
-
             # Step 5: Create classification mask
             class_array = np.full((height, width), np.nan, dtype=np.float32)
             class_array[row, col] = classification
@@ -89,6 +90,7 @@ class GeoTiffCreator:
             "r": red,
             "g": green,
             "b": blue,
+            "class": classification.array,
             "z": z
         })
         pdf = pdf.dropna(subset=["z"])
@@ -98,6 +100,7 @@ class GeoTiffCreator:
         raster_r[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["r"]
         raster_g[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["g"]
         raster_b[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["b"]
+        raster_class[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["class"]
         if include_height:
             raster_z[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["z"]
         print(f"Rasters filled using max Z per pixel ({time.time() - start:.2f}s)")
@@ -143,11 +146,11 @@ class GeoTiffCreator:
             transform=transform,
             nodata=np.nan
         ) as dst:
-            dst.write(np.clip(raster_r, 0, 255).astype(np.uint8), 1)
+            dst.write(np.clip(raster_r, 0, 255).astype(rasterio.float32), 1)
             dst.update_tags(1, description='Red')
-            dst.write(np.clip(raster_g, 0, 255).astype(np.uint8), 2)
+            dst.write(np.clip(raster_g, 0, 255).astype(rasterio.float32), 2)
             dst.update_tags(2, description='Green')
-            dst.write(np.clip(raster_b, 0, 255).astype(np.uint8), 3)
+            dst.write(np.clip(raster_b, 0, 255).astype(rasterio.float32), 3)
             dst.update_tags(3, description='Blue')
 
             idx = 4
@@ -155,6 +158,9 @@ class GeoTiffCreator:
                 dst.write(raster_z.astype(rasterio.float32), idx)
                 dst.update_tags(idx, description='Height (max Z)')
                 idx += 1
+
+            dst.write(raster_class, idx)
+            dst.update_tags(idx, description='Classification')
 
             for name, band in vi_bands.items():
                 dst.write(band.astype(rasterio.float32), idx)
