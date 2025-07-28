@@ -308,7 +308,7 @@ class LasToFileCreator:
         print("\n✅ Comparison complete. Please paste the output here.")
 
     @staticmethod
-    def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, resolution=1.0, include_height=True, include_vi=True):
+    def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, downscale=True, down_scale_factor=0.2, include_height=True, include_vi=True, interpolate=True):
 
         # Read LAS
         las = laspy.read(las_path)
