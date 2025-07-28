@@ -311,12 +311,11 @@ class LasToFileCreator:
         print("\n✅ Comparison complete. Please paste the output here.")
 
     @staticmethod
-    def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, downscale=True, down_scale_factor=0.2, include_height=True, include_vi=True, interpolate=True):
+    def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, downscale=True, down_scale_factor=1.0, include_height=True, include_vi=True, interpolate=False):
 
         # Read LAS
         las = laspy.read(las_path)
         x, y, z = las.x, las.y, las.z
-        classification = las.classification
 
         # RGB handling (convert to float32 for normalization)
         red = las.red.astype(np.float32)
@@ -354,12 +353,6 @@ class LasToFileCreator:
         raster_g[row, col] = green
         raster_b[row, col] = blue
         raster_z[row, col] = z if include_height else None
-
-        classification_masked = np.full((height, width), np.nan, dtype=np.uint8)
-        classification_masked[row, col] = classification
-        valid_classes = {3, 4, 5}
-        mask = np.isin(classification_masked, list(valid_classes))
-        invalid_mask = ~mask
 
         transform = from_origin(x_min, y_min + pixel_size * height, pixel_size, pixel_size)
 
@@ -404,14 +397,14 @@ class LasToFileCreator:
             raster_g = LasToFileCreator.interpolate_nans(raster_g)
             raster_b = LasToFileCreator.interpolate_nans(raster_b)
 
-        if interpolate and include_height:
-            raster_z = LasToFileCreator.interpolate_nans(raster_z)
+            if include_height:
+                raster_z = LasToFileCreator.interpolate_nans(raster_z)
 
-        raster_r[invalid_mask] = np.nan
-        raster_g[invalid_mask] = np.nan
-        raster_b[invalid_mask] = np.nan
-        if raster_z is not None:
-            raster_z[invalid_mask] = np.nan
+            raster_r[invalid_mask] = np.nan
+            raster_g[invalid_mask] = np.nan
+            raster_b[invalid_mask] = np.nan
+            if raster_z is not None:
+                raster_z[invalid_mask] = np.nan
 
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
 
