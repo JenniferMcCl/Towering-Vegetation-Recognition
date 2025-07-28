@@ -313,11 +313,14 @@ class LasToFileCreator:
         # Read LAS
         las = laspy.read(las_path)
         x, y, z = las.x, las.y, las.z
+        classification = las.classification
 
         # RGB handling (convert to float32 for normalization)
         red = las.red.astype(np.float32)
         green = las.green.astype(np.float32)
         blue = las.blue.astype(np.float32)
+
+        print("Las Data read.")
 
         if red.max() > 255:
             red = (red / 65535.0) * 255
@@ -344,7 +347,13 @@ class LasToFileCreator:
 
         col_indices = np.floor((x - x_min) / resolution).astype(int)
         row_indices = np.floor((y_max - y) / resolution).astype(int)
+        classification_masked = np.full((height, width), np.nan, dtype=np.uint8)
+        classification_masked[row, col] = classification
+        valid_classes = {3, 4, 5}
+        mask = np.isin(classification, list(valid_classes))
+        invalid_mask = ~mask
 
+        print("Raster created. Las Data transformed. Mask created.")
         # Create a regular pandas DataFrame first
         pdf = pd.DataFrame({
             "row": row_indices,
@@ -354,18 +363,6 @@ class LasToFileCreator:
             "b": blue,
             "z": z
         })
-
-        pdf_size = pdf.memory_usage(deep=True).sum()
-        npartitions = int(np.ceil(pdf_size / (250 * 1e6)))  # 250 MB target
-        print("Amount partitions" + str(npartitions))
-
-        # Convert to Dask DataFrame
-        #df = dpd.from_pandas(pdf, npartitions=npartitions)
-
-        #print("Dash Dataframe created.")
-
-        pdf["row"] = pdf["row"].apply(lambda x: x[0] if isinstance(x, (list, np.ndarray)) else x)
-        pdf["col"] = pdf["col"].apply(lambda x: x[0] if isinstance(x, (list, np.ndarray)) else x)
 
         if include_height:
             pdf["z"] = pdf["z"].apply(lambda x: x[0] if isinstance(x, (list, np.ndarray)) else x)
@@ -382,25 +379,27 @@ class LasToFileCreator:
 
         print("Raster filled.")
 
-        # Optionally interpolate or replace NaNs
-        # raster_r = np.nan_to_num(raster_r, nan=0.0).astype(np.uint8)
-        # raster_g = np.nan_to_num(raster_g, nan=0.0).astype(np.uint8)
-        # raster_b = np.nan_to_num(raster_b, nan=0.0).astype(np.uint8)
-        # if include_height:
-        #     raster_z = np.nan_to_num(raster_z, nan=0.0)
-        # raster_r = LasToFileCreator.interpolate_nans(raster_r)
-        # raster_g = LasToFileCreator.interpolate_nans(raster_g)
-        # raster_b = LasToFileCreator.interpolate_nans(raster_b)
-        # if include_height:
-        #     raster_z = LasToFileCreator.interpolate_nans(raster_z)
-
         veg_indexies = {}
         if include_vi:
             veg_indexies = LasToFileCreator.calculate_vegetation_indices_old(raster_r, raster_g, raster_b)
 
         print("VI calculated.")
 
-        # Write GeoTIFF
+        # Optionally interpolate or replace NaNs
+        if interpolate:
+            raster_r = LasToFileCreator.interpolate_nans(raster_r)
+            raster_g = LasToFileCreator.interpolate_nans(raster_g)
+            raster_b = LasToFileCreator.interpolate_nans(raster_b)
+
+        if interpolate and include_height:
+            raster_z = LasToFileCreator.interpolate_nans(raster_z)
+
+        raster_r[invalid_mask] = np.nan
+        raster_g[invalid_mask] = np.nan
+        raster_b[invalid_mask] = np.nan
+        if raster_z is not None:
+            raster_z[invalid_mask] = np.nan
+
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
 
         band_dtype = rasterio.float32 if include_height or include_vi else rasterio.uint8
@@ -417,13 +416,16 @@ class LasToFileCreator:
                 crs='EPSG:25832',
                 transform=transform
         ) as dst:
-            dst.write(raster_r.astype(band_dtype), 1)
+            # Band 1: Red (ensure range 0–255 and correct type)
+            dst.write(np.clip(raster_r, 0, 255).astype(rasterio.float32), 1)
             dst.update_tags(1, description='Red')
 
-            dst.write(raster_g.astype(band_dtype), 2)
+            # Band 2: Green
+            dst.write(np.clip(raster_g, 0, 255).astype(rasterio.float32), 2)
             dst.update_tags(2, description='Green')
 
-            dst.write(raster_b.astype(band_dtype), 3)
+            # Band 3: Blue
+            dst.write(np.clip(raster_b, 0, 255).astype(rasterio.float32), 3)
             dst.update_tags(3, description='Blue')
 
             band_idx = 4
@@ -439,6 +441,12 @@ class LasToFileCreator:
                     band_idx += 1
 
         print(f"✅ Saved {band_count}-band GeoTIFF to {output_tiff_path}")
+
+    @staticmethod
+    def extract_scalar_z(val):
+        if isinstance(val, (np.ndarray, list, laspy.point.dims.ScaledArrayView)):
+            return float(val[0]) if len(val) > 0 else np.nan
+        return float(val)
 
     @staticmethod
     def calculate_vegetation_indices_old(r, g, b):
