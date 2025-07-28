@@ -11,6 +11,7 @@
 
 import argparse
 from modules.las_to_file_creator import LasToFileCreator
+from modules.geotiff_creator import GeoTiffCreator
 
 
 def main():
@@ -21,9 +22,14 @@ def main():
     experim_output_folder = "/home/mcclelland/application_data/more_kacheln/results/"
     cropped_output = "/home/mcclelland/application_data/more_kacheln/results/cropped/"
 
+    path_tile = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/1km_556_5929.laz"
+    path_complete = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/saskia_area.laz"
+    path_cropped = "/home/mcclelland/application_data/more_kacheln/results/cropped/1km_555_5929_crop.laz"
+
     #LasToFileCreator.las_to_geotiff(lidar_folder_fuubio + "saskia_area.laz", experim_output_folder + "saskia_area_rgb.tiff")
-    LasToFileCreator.las_to_geotiff_p2r_rgb("/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/1km_555_5928.laz",
-                                            experim_output_folder + "1km_555_5928_10_b_rgb_vi_1.0.tiff")
+    #LasToFileCreator.las_to_geotiff_p2r_rgb(path_cropped, experim_output_folder + "1km_555_5929_crop_10_b_rgb_vi_0.2_int_old.tiff")
+
+    GeoTiffCreator.las_to_geotiff(path_complete, experim_output_folder + "saskia_entrire_area_10_b_rgb_vi_1.0_interp.tiff")
 
     #LasToFileCreator.las_to_geotiff_dask("/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/1km_555_5928.laz",
     #                                        experim_output_folder + "1km_555_5928_10_b_rgb_vi_1.0.tiff")
