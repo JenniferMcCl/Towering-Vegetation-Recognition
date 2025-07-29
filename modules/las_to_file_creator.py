@@ -37,8 +37,161 @@ class LasToFileCreator:
             raise ValueError(f"Unexpected image shape: {image.shape}")
 
     @staticmethod
+    def compare_geotiffs(tiff_path1, tiff_path2, show_histogram=True):
+        """
+        Compares two RGB GeoTIFFs on size, brightness, contrast, and histogram.
+
+        Args:
+            tiff_path1 (str): Path to the first GeoTIFF.
+            tiff_path2 (str): Path to the second GeoTIFF.
+            show_histogram (bool): Whether to plot brightness histograms.
+        """
+
+        def load_tiff_rgb(path):
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"GeoTIFF not found: {path}")
+            with rasterio.open(path) as src:
+                red = src.read(1)
+                green = src.read(2)
+                blue = src.read(3)
+                arr = np.stack([red, green, blue], axis=-1)
+            brightness = arr.mean(axis=2)
+            print(f"\n--- File: {os.path.basename(path)} ---")
+            print(f"Shape (H, W, C): {arr.shape}")
+            print(f"Pixel range: {arr.min()} to {arr.max()}")
+            print(f"Mean brightness: {brightness.mean():.2f}")
+            print(f"Brightness stddev: {brightness.std():.2f}")
+            print(f"Aspect ratio: {arr.shape[1] / arr.shape[0]:.3f}")
+            return arr, brightness
+
+        arr1, brightness1 = load_tiff_rgb(tiff_path1)
+        arr2, brightness2 = load_tiff_rgb(tiff_path2)
+
+        if show_histogram:
+            plt.figure(figsize=(10, 4))
+            plt.hist(brightness1.flatten(), bins=50, alpha=0.5, label='Image 1')
+            plt.hist(brightness2.flatten(), bins=50, alpha=0.5, label='Image 2')
+            plt.xlabel("Brightness")
+            plt.ylabel("Pixel Count")
+            plt.title("Brightness Histogram Comparison")
+            plt.legend()
+            plt.show()
+
+        print("\n✅ GeoTIFF comparison complete.")
+
+    @staticmethod
+    def prepare_geotiff_for_deepforest(input_path, ref_path, output_path,
+                                       gamma=0.45455,
+                                       apply_histogram_matching=True,
+                                       black_clip_threshold=5):
+        """
+        Prepares a GeoTIFF RGB image for DeepForest by applying gamma correction and optional histogram matching.
+
+        Parameters:
+            input_path (str): Path to the input RGB GeoTIFF.
+            ref_path (str): Path to the reference RGB GeoTIFF.
+            output_path (str): Where to save the adjusted GeoTIFF.
+            gamma (float): Gamma correction factor.
+            apply_histogram_matching (bool): Whether to apply histogram matching.
+            black_clip_threshold (int): Optional threshold to clip very dark pixels.
+        """
+
+        def read_rgb(path):
+            with rasterio.open(path) as src:
+                r = src.read(1)
+                g = src.read(2)
+                b = src.read(3)
+                profile = src.profile
+            rgb = np.stack([r, g, b], axis=-1).astype(np.float32)
+            return rgb, profile
+
+        def apply_gamma(rgb, gamma_value):
+            inv_gamma = 1.0 / gamma_value
+            norm = rgb / 255.0
+            corrected = np.power(norm, inv_gamma)
+            return np.clip(corrected * 255, 0, 255).astype(np.uint8)
+
+        def clip_black(rgb, threshold):
+            mask = np.all(rgb <= threshold, axis=2)
+            print("Pixels below threshold:", np.sum(mask))
+            rgb[mask] = 100
+            return rgb
+
+        input_rgb, profile = read_rgb(input_path)
+        ref_rgb, _ = read_rgb(ref_path)
+
+        # Step 1: Gamma correction
+        input_rgb = apply_gamma(input_rgb, gamma)
+        input_rgb_int = input_rgb.astype(np.int64)
+
+        # Step 2: Histogram matching
+        if apply_histogram_matching:
+            input_rgb = match_histograms(input_rgb_int, ref_rgb, channel_axis=-1).astype(np.uint8)
+
+        # Step 3: Clip very dark pixels
+        input_rgb = clip_black(input_rgb, black_clip_threshold)
+
+        # Step 4: Write back to GeoTIFF
+        profile.update(count=3, dtype='uint8')
+        with rasterio.open(output_path, 'w', **profile) as dst:
+            for i in range(3):
+                dst.write(input_rgb[:, :, i], i + 1)
+
+        print(f"✅ Prepared GeoTIFF saved to: {output_path}")
+        return output_path
+
+    @staticmethod
+    def compare_images(image_path1, image_path2, show_histogram=True):
+        """
+        Compares two images by checking size, channels, pixel range, average brightness, and histogram.
+
+        Args:
+            image_path1 (str): Path to the first image (e.g. DeepForest sample).
+            image_path2 (str): Path to your image.
+            show_histogram (bool): Whether to display brightness histograms.
+        """
+
+        def load_and_check(path):
+            if not os.path.exists(path):
+                raise FileNotFoundError(f"Image not found: {path}")
+            img = Image.open(path).convert("RGB")  # Ensure 3 channels
+
+            arr = np.array(img)
+            brightness = arr.mean(axis=2)  # Per-pixel average brightness
+
+            print(f"\n--- Image: {os.path.basename(path)} ---")
+            print(f"Size (W x H): {img.size}")
+            print(f"Array shape (H x W x C): {arr.shape}")
+            print(f"Pixel value range: {arr.min()} to {arr.max()}")
+            print(f"Average brightness: {brightness.mean():.2f}")
+            print(f"Brightness stddev (contrast estimate): {brightness.std():.2f}")
+            print(f"Aspect ratio: {img.size[0] / img.size[1]:.3f}")
+            print(img.info)
+
+            return arr, brightness
+
+        # Load and analyze both images
+        arr1, brightness1 = load_and_check(image_path1)
+        print("This is the brightness array: ", brightness1.flatten())
+        arr2, brightness2 = load_and_check(image_path2)
+        print("This is the brightness array: ", brightness2.flatten())
+
+        # Plot histograms
+        if show_histogram:
+            plt.figure(figsize=(10, 4))
+            plt.hist(brightness1.flatten(), bins=50, alpha=0.5, label='Sample Image')
+            plt.hist(brightness2.flatten(), bins=50, alpha=0.5, label='Your Image')
+            plt.xlabel("Brightness (0-255)")
+            plt.ylabel("Pixel Count")
+            plt.legend()
+            plt.title("Brightness Histogram Comparison")
+            plt.show()
+
+        print("\n✅ Comparison complete. Please paste the output here.")
+
+    @staticmethod
     def prepare_image_for_deepforest(input_image_path, reference_image_path, output_image_path, gamma=0.45455,
-                                     apply_histogram_matching=False, black_clip_threshold=5):
+                                     apply_histogram_matching=True, black_clip_threshold=5):
         """
         Adjusts input image for DeepForest processing by:
         - Applying gamma correction.
@@ -76,7 +229,7 @@ class LasToFileCreator:
         ref_img = ref_img.astype(np.uint8)
 
         # Step 1: Gamma correction
-        #input_img = apply_gamma_correction(input_img, gamma)
+        input_img = apply_gamma_correction(input_img, gamma)
 
         # Step 2: Histogram matching (optional)
         if apply_histogram_matching:
@@ -85,7 +238,7 @@ class LasToFileCreator:
             input_img = match_histograms(input_img, ref_img, channel_axis=-1).astype(np.uint8)
 
         # Step 3: Clip / replace near-black pixels
-        input_img = replace_near_black_pixels(input_img, threshold=black_clip_threshold)
+        #input_img = replace_near_black_pixels(input_img, threshold=black_clip_threshold)
 
         # Step 4: Save adjusted image
         plt.imsave(output_image_path, input_img)
@@ -161,11 +314,10 @@ class LasToFileCreator:
         print("The width is ", width, "and the height is ", height)
 
     @staticmethod
-    def las_to_geotiff(las_path: str, output_tiff_path: str,
-                       downscale: bool = False, down_scale_factor: float = 2.0,
-                       gamma: float = 1.0,
-                       smooth_shadows: bool = False,
-                       smoothing_sigma: float = 1.0):
+    def las_to_rgb_geotiff(las_path: str, output_tiff_path: str,
+                           downscale: bool = True, down_scale_factor: float = 0.5,
+                           smooth_shadows: bool = False,
+                           smoothing_sigma: float = 1.0):
         """
         Converts a LAS file to a GeoTIFF with optional gamma correction and color smoothing.
         RGB bands and Height band.
@@ -195,12 +347,6 @@ class LasToFileCreator:
             r = np.full_like(x, 255, dtype=np.uint8)
             g = np.full_like(y, 255, dtype=np.uint8)
             b = np.full_like(z, 255, dtype=np.uint8)
-
-        # Gamma correction
-        if gamma != 1.0:
-            r = np.clip(255 * (r / 255.0) ** gamma, 0, 255).astype(np.uint8)
-            g = np.clip(255 * (g / 255.0) ** gamma, 0, 255).astype(np.uint8)
-            b = np.clip(255 * (b / 255.0) ** gamma, 0, 255).astype(np.uint8)
 
         # Shift coordinates
         x_min, y_min = x.min(), y.min()
@@ -260,55 +406,6 @@ class LasToFileCreator:
             dst.update_tags(3, description='Blue (gamma corrected)')
 
         print(f"✅ Saved GeoTIFF to {output_tiff_path}")
-
-    @staticmethod
-    def compare_images(image_path1, image_path2, show_histogram=True):
-        """
-        Compares two images by checking size, channels, pixel range, average brightness, and histogram.
-
-        Args:
-            image_path1 (str): Path to the first image (e.g. DeepForest sample).
-            image_path2 (str): Path to your image.
-            show_histogram (bool): Whether to display brightness histograms.
-        """
-
-        def load_and_check(path):
-            if not os.path.exists(path):
-                raise FileNotFoundError(f"Image not found: {path}")
-            img = Image.open(path).convert("RGB")  # Ensure 3 channels
-
-            arr = np.array(img)
-            brightness = arr.mean(axis=2)  # Per-pixel average brightness
-
-            print(f"\n--- Image: {os.path.basename(path)} ---")
-            print(f"Size (W x H): {img.size}")
-            print(f"Array shape (H x W x C): {arr.shape}")
-            print(f"Pixel value range: {arr.min()} to {arr.max()}")
-            print(f"Average brightness: {brightness.mean():.2f}")
-            print(f"Brightness stddev (contrast estimate): {brightness.std():.2f}")
-            print(f"Aspect ratio: {img.size[0] / img.size[1]:.3f}")
-            print(img.info)
-
-            return arr, brightness
-
-        # Load and analyze both images
-        arr1, brightness1 = load_and_check(image_path1)
-        print("This is the brightness array: ", brightness1.flatten())
-        arr2, brightness2 = load_and_check(image_path2)
-        print("This is the brightness array: ", brightness2.flatten())
-
-        # Plot histograms
-        if show_histogram:
-            plt.figure(figsize=(10, 4))
-            plt.hist(brightness1.flatten(), bins=50, alpha=0.5, label='Sample Image')
-            plt.hist(brightness2.flatten(), bins=50, alpha=0.5, label='Your Image')
-            plt.xlabel("Brightness (0-255)")
-            plt.ylabel("Pixel Count")
-            plt.legend()
-            plt.title("Brightness Histogram Comparison")
-            plt.show()
-
-        print("\n✅ Comparison complete. Please paste the output here.")
 
     @staticmethod
     def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, downscale=True, down_scale_factor=1.0, include_height=True, include_vi=True, interpolate=False):
@@ -399,12 +496,6 @@ class LasToFileCreator:
 
             if include_height:
                 raster_z = LasToFileCreator.interpolate_nans(raster_z)
-
-            raster_r[invalid_mask] = np.nan
-            raster_g[invalid_mask] = np.nan
-            raster_b[invalid_mask] = np.nan
-            if raster_z is not None:
-                raster_z[invalid_mask] = np.nan
 
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
 
