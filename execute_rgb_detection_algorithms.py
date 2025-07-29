@@ -88,17 +88,13 @@ def show_as_plot(img):
     plt.axis('off')  # optional: remove axis
     plt.show()
 
-def prepare_and_execute_df(input_path_las, output_path_tiff, pandas_output_path, poly_output_path, poly_output_path_c):
-    LasToFileCreator.las_to_geotiff(input_path_las, output_path_tiff, gamma=1.0, smooth_shadows=False,
-                                    smoothing_sigma=1.5)
+def prepare_and_execute_df(output_path_tiff, pandas_output_path, poly_output_path, poly_output_path_c,
+                           extract_dp_result=True, return_plot = False):
 
     output_path_tiff_nan = output_path_tiff.replace(".tiff", "_nan.tiff")
     replace_zeros_with_nan(output_path_tiff, output_path_tiff_nan)
 
     output_path_tiff_2 = output_path_tiff.replace(".tiff", "_det.tiff")
-
-    extract_dp_result = True
-    return_plot = False
 
     if extract_dp_result:
         model = main.deepforest()
@@ -106,16 +102,17 @@ def prepare_and_execute_df(input_path_las, output_path_tiff, pandas_output_path,
 
 
         # img = model.predict_image(path=output_path_prep, return_plot=return_plot)
-        img = model.predict_tile(output_path_tiff_nan, return_plot=return_plot, patch_size=100, patch_overlap=0.15)
+        img = model.predict_tile(output_path_tiff_nan, return_plot=return_plot, patch_size=300, patch_overlap=0.25)
 
-        # Save output so that deepforest only has to work once
-        img.to_file(pandas_output_path, driver="GeoJSON")
+        if not return_plot:
+            # Save output so that deepforest only has to work once
+            img.to_file(pandas_output_path, driver="GeoJSON")
+
+            # Deepforest works on image coordinates, transformation must be done to original geotiff system
+            img, transform = LasToFileCreator.predictions_to_geospatial(img, output_path_tiff_nan)
 
     else:
         img = gpd.read_file(pandas_output_path)
-
-    # Deepforest works on image coordinates, transformation must be done to original geotiff system
-    img, transform = LasToFileCreator.predictions_to_geospatial(img, output_path_tiff_nan)
 
     if not return_plot:
         # Save original output in raster coordinates as squares per tree detection
@@ -125,45 +122,44 @@ def prepare_and_execute_df(input_path_las, output_path_tiff, pandas_output_path,
         save_as_det_tree_cirles(img, poly_output_path_c, transform)
     else:
         output_path_img = output_path_tiff_2.replace(".tiff", ".img")
-        img_to_file(img, output_path_img)
+        #img_to_file(img, output_path_img)
         show_as_plot(img)
 
 def main_execution():
     parser = argparse.ArgumentParser()
 
-    input_png = "/home/mcclelland/application_data/crop_output/1km_538_5930_crop_n_2.png"
-    input_png = "/home/mcclelland/application_data/digi_z_lidar/1km_538_5930.png"
-    input_png = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2_d.png"
-    output_path = "/home/mcclelland/application_data/crop_output/1km_538_5930_crop_n_2_tree_det.png"
-    output_path = input_png.replace(".png", "") + ".png"
-    output_path_prep = input_png.replace(".png", "") + "_prep.png"
-
-    # Image paths for deepforest
-    folder = "/home/mcclelland/application_data/deepforest/"
-    sample_trees = folder + "trees.PNG"
-    output_path_prep = sample_trees.replace(".PNG", "") + "_prep_h.png"
-    output_path_det = output_path_prep.replace(".png", "") + "_det.png"
-
     # Path for deepforest result
     pandas_path = "/home/mcclelland/application_data/more_kacheln/results/geopandas/"
 
-    sample_las_trees = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
-    sample_tiff_output = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.tiff"
-    output_path_det = folder + "1km_537_5931_crop_sin_trees_2_t_det_100_15.png"
+    # Image paths for deepforest
+    pandas_output = pandas_path + "test_tile_pd.geojson"
+    folder = "/home/mcclelland/application_data/deepforest/"
+    input_path_test = "/home/mcclelland/application_data/deepforest/test_tiled.tif"
+    sample_tiff_output = "/home/mcclelland/application_data/deepforest/test_tiled_2_160_13_0.5.tiff"
+    output_path_polys = "/home/mcclelland/application_data/deepforest/test_tiled_2_160_13_det_squ_0.5.geojson"
+    output_path_polys_c = "/home/mcclelland/application_data/deepforest/test_tiled_160_13_det_circ_0.5.geojson"
+
+    # Small cropped area
+    # pandas_output = pandas_path + "cropped_pd.geojson"
+    # input_path = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
+    # sample_tiff_output = "/home/mcclelland/application_data/deepforest/1km_537_5931_crop_sin_trees_150_25_1.0.tiff"
+    # output_path_polys = "/home/mcclelland/application_data/deepforest/1km_537_5931_crop_sin_trees_150_25_det_squ_1.0.geojson"
+    # output_path_polys_c = "/home/mcclelland/application_data/deepforest/1km_537_5931_crop_sin_trees_150_25_det_circ_1.0.geojson"
 
     # Paths for saskia
-    pandas_output = pandas_path + "saskia1_pd.geojson"
-    input_path = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/saskia1.laz"
-    sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15.tiff"
-    output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15_det_squ.geojson"
-    output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15_det_circ.geojson"
+    # pandas_output = pandas_path + "saskia1_pd.geojson"
+    # input_path = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/saskia1.laz"
+    # sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15.tiff"
+    # output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15_det_squ.geojson"
+    # output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15_det_circ.geojson"
 
     # Path for NIl
-    # input_path = "/home/mcclelland/application_data/more_kacheln/NILS/hamburg1.las"
-    # pandas_output = pandas_path + "hamburg1_pd.geojson"
-    # sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_100_15.tiff"
-    # output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_100_15_det_squ.geojson"
-    # output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_100_15_det_circ.geojson"
+    input_path = "/home/mcclelland/application_data/more_kacheln/NILS/hamburg1.las"
+    pandas_output = pandas_path + "hamburg1_300_25_pd.geojson"
+    sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_0.5.tiff"
+    sample_tiff_output_2 = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_0.5_corr.tiff"
+    output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_300_25_det_squ_0.5.geojson"
+    output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_300_25_det_circ_0.5.geojson"
 
     # Paths to example deepforest data
     #sample_img = "/home/mcclelland/miniconda3/envs/deepforest/lib/python3.12/site-packages/deepforest/data/OSBS_029.png"
@@ -172,10 +168,15 @@ def main_execution():
     # raster_path = "/home/mcclelland/miniconda3/envs/deepforest/lib/python3.12/site-packages/deepforest/data/test_tiled.tif"
     # output_path_det = "/home/mcclelland/application_data/crop_output/" + "test_tiled_det.png"
 
-    #LasToFileCreator.compare_images(sample_img, sample_2)
-    #LasToFileCreator.prepare_image_for_deepforest(sample_trees, sample_img, output_path_prep, gamma=0.45455, apply_histogram_matching=False, black_clip_threshold=20)
+    #LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, smooth_shadows=False,
+    #                                    smoothing_sigma=1.5)
 
-    for i in range(1,4):
+    #LasToFileCreator.compare_geotiffs(input_path_test, sample_tiff_output)
+    #LasToFileCreator.prepare_geotiff_for_deepforest(sample_tiff_output, input_path_test, sample_tiff_output_2)
+
+    prepare_and_execute_df(sample_tiff_output, pandas_output, output_path_polys, output_path_polys_c)
+
+    for i in range(0,0):
         input_path = input_path.replace("saskia1" , "saskia" + str(i))
         pandas_output = pandas_output.replace("saskia1" , "saskia" + str(i))
         sample_tiff_output = sample_tiff_output.replace("saskia1" , "saskia" + str(i))
@@ -183,6 +184,8 @@ def main_execution():
         output_path_polys_c = output_path_polys_c.replace("saskia1" , "saskia" + str(i))
 
         prepare_and_execute_df(input_path, sample_tiff_output, pandas_output, output_path_polys, output_path_polys_c)
+
+
 
 
 
