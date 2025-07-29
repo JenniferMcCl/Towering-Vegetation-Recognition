@@ -130,7 +130,7 @@ class GeoTiffCreator:
 
         # Step 10: Write to GeoTIFF
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
-        band_count = 3 + int(include_height) + len(vi_bands)
+        band_count = 4 + int(include_height) + len(vi_bands)
         band_dtype = rasterio.float32 if include_height or include_vi else rasterio.uint8
         transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
 
@@ -159,8 +159,9 @@ class GeoTiffCreator:
                 dst.update_tags(idx, description='Height (max Z)')
                 idx += 1
 
-            dst.write(raster_class, idx)
+            dst.write(raster_class.astype(rasterio.uint8), idx)
             dst.update_tags(idx, description='Classification')
+            idx += 1
 
             for name, band in vi_bands.items():
                 dst.write(band.astype(rasterio.float32), idx)
