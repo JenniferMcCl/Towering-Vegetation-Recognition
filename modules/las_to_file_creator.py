@@ -1,26 +1,30 @@
-import laspy
 import os
-from PIL import Image
-import matplotlib.pyplot as plt
-from skimage import io
-from skimage.exposure import match_histograms
-import rasterio
-from rasterio.transform import from_origin
-from scipy.ndimage import gaussian_filter
-from scipy.interpolate import griddata
-import shapely
+import laspy
 
-import torch
-import torch.nn.functional as F
-
+# Imports for (georeferenced) data processing
 import numpy as np
-import geopandas as gpd
 import pandas as pd
+import geopandas as gpd
 
+# For Multithread computation
+import dask.array as da
 import dask.dataframe as dpd
 import dask_geopandas as dgpd
-import dask.array as da
 
+# Imports for vector and raster access and display
+import rasterio
+from rasterio.transform import from_origin
+import shapely
+
+# Imports for image processing and display
+from PIL import Image
+from skimage import io
+from skimage.exposure import match_histograms
+from scipy.ndimage import gaussian_filter
+from scipy.interpolate import griddata
+
+# For visualization
+import matplotlib.pyplot as plt
 
 class LasToFileCreator:
 
@@ -80,10 +84,7 @@ class LasToFileCreator:
         print("\n✅ GeoTIFF comparison complete.")
 
     @staticmethod
-    def prepare_geotiff_for_deepforest(input_path, ref_path, output_path,
-                                       gamma=0.45455,
-                                       apply_histogram_matching=True,
-                                       black_clip_threshold=5):
+    def match_geotiff_histogramm(input_path, ref_path, output_path):
         """
         Prepares a GeoTIFF RGB image for DeepForest by applying gamma correction and optional histogram matching.
 
@@ -91,9 +92,6 @@ class LasToFileCreator:
             input_path (str): Path to the input RGB GeoTIFF.
             ref_path (str): Path to the reference RGB GeoTIFF.
             output_path (str): Where to save the adjusted GeoTIFF.
-            gamma (float): Gamma correction factor.
-            apply_histogram_matching (bool): Whether to apply histogram matching.
-            black_clip_threshold (int): Optional threshold to clip very dark pixels.
         """
 
         def read_rgb(path):
@@ -105,33 +103,13 @@ class LasToFileCreator:
             rgb = np.stack([r, g, b], axis=-1).astype(np.float32)
             return rgb, profile
 
-        def apply_gamma(rgb, gamma_value):
-            inv_gamma = 1.0 / gamma_value
-            norm = rgb / 255.0
-            corrected = np.power(norm, inv_gamma)
-            return np.clip(corrected * 255, 0, 255).astype(np.uint8)
-
-        def clip_black(rgb, threshold):
-            mask = np.all(rgb <= threshold, axis=2)
-            print("Pixels below threshold:", np.sum(mask))
-            rgb[mask] = 100
-            return rgb
-
         input_rgb, profile = read_rgb(input_path)
         ref_rgb, _ = read_rgb(ref_path)
 
-        # Step 1: Gamma correction
-        input_rgb = apply_gamma(input_rgb, gamma)
         input_rgb_int = input_rgb.astype(np.int64)
 
-        # Step 2: Histogram matching
-        if apply_histogram_matching:
-            input_rgb = match_histograms(input_rgb_int, ref_rgb, channel_axis=-1).astype(np.uint8)
+        input_rgb = match_histograms(input_rgb_int, ref_rgb, channel_axis=-1).astype(np.uint8)
 
-        # Step 3: Clip very dark pixels
-        input_rgb = clip_black(input_rgb, black_clip_threshold)
-
-        # Step 4: Write back to GeoTIFF
         profile.update(count=3, dtype='uint8')
         with rasterio.open(output_path, 'w', **profile) as dst:
             for i in range(3):
@@ -190,35 +168,17 @@ class LasToFileCreator:
         print("\n✅ Comparison complete. Please paste the output here.")
 
     @staticmethod
-    def prepare_image_for_deepforest(input_image_path, reference_image_path, output_image_path, gamma=0.45455,
-                                     apply_histogram_matching=True, black_clip_threshold=5):
+    def match_image_histogramm(input_image_path, reference_image_path, output_image_path):
         """
         Adjusts input image for DeepForest processing by:
-        - Applying gamma correction.
         - Matching histogram to reference image.
-        - Replacing near-black areas.
         - Saving result as PNG.
 
         Parameters:
         - input_image_path: Path to your (problematic) image.
         - reference_image_path: Path to reference image that works well.
         - output_image_path: Path to save adjusted PNG.
-        - gamma: Gamma correction factor (default: 0.45455).
-        - apply_histogram_matching: Apply histogram alignment (default: True).
-        - black_clip_threshold: Replace pixels where all channels <= this threshold.
         """
-
-        def apply_gamma_correction(image, gamma_value):
-            inv_gamma = 1.0 / gamma_value
-            image_float = image / 255.0
-            corrected = np.power(image_float, inv_gamma)
-            return np.clip(corrected * 255, 0, 255).astype(np.uint8)
-
-        def replace_near_black_pixels(image, threshold=5, replacement_value=100):
-            mask = np.all(image <= threshold, axis=2)
-            print("Amount under threshold:", mask.sum())
-            image[mask] = replacement_value
-            return image
 
         # Load images
         input_img = io.imread(input_image_path)
@@ -228,19 +188,10 @@ class LasToFileCreator:
         input_img = input_img.astype(np.uint8)
         ref_img = ref_img.astype(np.uint8)
 
-        # Step 1: Gamma correction
-        input_img = apply_gamma_correction(input_img, gamma)
+        input_img = LasToFileCreator.ensure_rgb(input_img)
+        ref_img = LasToFileCreator.ensure_rgb(ref_img)
+        input_img = match_histograms(input_img, ref_img, channel_axis=-1).astype(np.uint8)
 
-        # Step 2: Histogram matching (optional)
-        if apply_histogram_matching:
-            input_img = LasToFileCreator.ensure_rgb(input_img)
-            ref_img = LasToFileCreator.ensure_rgb(ref_img)
-            input_img = match_histograms(input_img, ref_img, channel_axis=-1).astype(np.uint8)
-
-        # Step 3: Clip / replace near-black pixels
-        #input_img = replace_near_black_pixels(input_img, threshold=black_clip_threshold)
-
-        # Step 4: Save adjusted image
         plt.imsave(output_image_path, input_img)
         print(f"✅ Adjusted image saved to {output_image_path}")
 
@@ -315,7 +266,7 @@ class LasToFileCreator:
 
     @staticmethod
     def las_to_rgb_geotiff(las_path: str, output_tiff_path: str,
-                           downscale: bool = True, down_scale_factor: float = 0.5,
+                           downscale: bool = True, down_scale_factor: float = 1.0,
                            smooth_shadows: bool = False,
                            smoothing_sigma: float = 1.0):
         """
@@ -582,6 +533,8 @@ class LasToFileCreator:
 
     @staticmethod
     def predictions_to_geospatial(predictions, raster_path):
+        """This is incase a deepforest result is not georeferenced. It will be georeferenced to the given rasterpath crs."""
+
         with rasterio.open(raster_path) as src:
             transform = src.transform
             crs = src.crs
@@ -735,30 +688,6 @@ class LasToFileCreator:
                     band_idx += 1
 
         print(f"✅ Saved {band_count}-band GeoTIFF to {output_tiff_path}")
-
-    # (The helper functions calculate_vegetation_indices and interpolate_nans remain unchanged)
-    @staticmethod
-    def calculate_vegetation_indices(r, g, b, r_lambda1=None, r_lambda2=None, r_lambda3=None):
-        """
-        Calculate various vegetation indices from R, G, B arrays.
-        """
-        epsilon = 1e-10
-        with np.errstate(divide='ignore', invalid='ignore'):
-            vdvi = (2 * g - r - b) / (2 * g + r + b + epsilon)
-            ngrdi = (g - r) / (g + r + epsilon)
-            vari = (g - r) / (g + r - b + epsilon)
-            grri = g / (r + epsilon)
-            a = 0.667
-            veg = g / (np.power(r, a) * np.power(b, (1 - a)) + epsilon)
-            mgrvi = (np.power(g, 2) - np.power(r, 2)) / (np.power(g, 2) + np.power(r, 2) + epsilon)
-        indices = {'VDVI': vdvi, 'NGRDI': ngrdi, 'VARI': vari, 'GRRI': grri, 'VEG': veg, 'MGRVI': mgrvi}
-        if r_lambda1 is not None and r_lambda2 is not None:
-            with np.errstate(divide='ignore', invalid='ignore'):
-                indices['NDSI'] = (r_lambda1 - r_lambda2) / (r_lambda1 + r_lambda2 + epsilon)
-                indices['SR'] = r_lambda1 / (r_lambda2 + epsilon)
-                if r_lambda3 is not None:
-                    indices['MNDSI'] = (r_lambda1 - r_lambda2) / (r_lambda1 - r_lambda3 + epsilon)
-        return indices
 
     @staticmethod
     def interpolate_nans(arr):
