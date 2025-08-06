@@ -199,7 +199,7 @@ class LasToFileCreator:
 
     @staticmethod
     def las_to_topview_png(las_path: str, output_png_path: str,
-                           downscale: bool = False, down_scale_factor: float = 2.0):
+                           downscale: bool = False, down_scale_factor: float = 1.0):
         """
         Creates a top-down RGB image from LAS file.
 
@@ -233,36 +233,27 @@ class LasToFileCreator:
         x_shifted = x - x_min
         y_shifted = y - y_min
 
-        resolution = 0.1  # meters per pixel
+        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
 
-        width = int(np.ceil(x_shifted.max() / resolution))
-        height = int(np.ceil(y_shifted.max() / resolution))
+        width = np.ceil(x_shifted.max() / pixel_size).astype(int)
+        height = np.ceil(y_shifted.max() / pixel_size).astype(int)
 
-        x_shifted = (x_shifted / resolution).astype(int)
-        y_shifted = (y_shifted / resolution).astype(int)
+        print(f"Output image: {width} x {height} pixels")
 
-        if downscale:
-            width = int(width / down_scale_factor)
-            height = int(height / down_scale_factor)
-            x_shifted = (x_shifted / down_scale_factor).astype(np.int32)
-            y_shifted = (y_shifted / down_scale_factor).astype(np.int32)
-        else:
-            x_shifted = x_shifted.astype(np.int32)
-            y_shifted = y_shifted.astype(np.int32)
+        col = (x_shifted / pixel_size).astype(int)
+        row = height - (y_shifted / pixel_size).astype(int) - 1
 
-            # Create canvas
-        image = np.zeros((height + 1, width + 1, 3), dtype=np.uint8)
+        # Create canvas
+        img = np.zeros((height + 1, width + 1, 3), dtype=np.uint8)
 
-        # Map RGB into image using top view
-        image[y_shifted, x_shifted, 0] = r
-        image[y_shifted, x_shifted, 1] = g
-        image[y_shifted, x_shifted, 2] = b
+        img[row, col, 0] = r
+        img[row, col, 1] = g
+        img[row, col, 2] = b
 
         # Save image
         os.makedirs(os.path.dirname(output_png_path), exist_ok=True)
-        plt.imsave(output_png_path, image)
+        plt.imsave(output_png_path, img)
         print(f"Saved topview RGB image to {output_png_path}")
-        print("The width is ", width, "and the height is ", height)
 
     @staticmethod
     def las_to_rgb_geotiff(las_path: str, output_tiff_path: str,
@@ -306,8 +297,8 @@ class LasToFileCreator:
 
         pixel_size = 1.0 * down_scale_factor if downscale else 1.0
 
-        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
-        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
+        width = np.ceil(x_shifted.max() / pixel_size).astype(int)
+        height = np.ceil(y_shifted.max() / pixel_size).astype(int)
 
         print(f"Output image: {width} x {height} pixels")
 
@@ -356,7 +347,7 @@ class LasToFileCreator:
             dst.update_tags(2, description='Green (gamma corrected)')
             dst.update_tags(3, description='Blue (gamma corrected)')
 
-        print(f"✅ Saved GeoTIFF to {output_tiff_path}")
+        print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
     def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, downscale=True, down_scale_factor=1.0, include_height=True, include_vi=True, interpolate=False):

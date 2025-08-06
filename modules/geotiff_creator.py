@@ -27,7 +27,8 @@ class GeoTiffCreator:
         down_scale_factor: float = 0.5,
         include_height: bool = True,
         include_vi: bool = True,
-        interpolate: bool = True
+        interpolate: bool = True,
+        rgb_nan:int=-32768
     ):
         """
         Main method to convert a LAS file to a multi-band GeoTIFF image.
@@ -56,12 +57,13 @@ class GeoTiffCreator:
         y_shifted = y - y.min()
         pixel_size = 1.0 * down_scale_factor if downscale else 1.0
 
-        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
-        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
-        print(f"Output raster size: {width} x {height}")
+        width = np.ceil(x_shifted.max() / pixel_size).astype(int)
+        height = np.ceil(y_shifted.max() / pixel_size).astype(int)
 
-        row = height - (y_shifted / pixel_size).astype(int) - 1
+        print(f"Output image: {width} x {height} pixels")
+
         col = (x_shifted / pixel_size).astype(int)
+        row = height - (y_shifted / pixel_size).astype(int) - 1
 
         # Step 4: Raster initialization
         raster_r = np.full((height, width), np.nan, dtype=np.float32)

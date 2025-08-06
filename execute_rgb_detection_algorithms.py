@@ -1,21 +1,27 @@
-import argparse, os
+import argparse
+import os
 
-from albumentations import downscale
-from deepforest import main
-from deepforest import get_data
-import matplotlib.pyplot as plt
-import cv2
-from PIL import Image
-from modules.las_to_file_creator import LasToFileCreator
+import numpy as np
 import geopandas as gpd
+
+# Raster and Vector access
+import rasterio
 from shapely.geometry import Point
 from shapely.geometry.polygon import Polygon
 
-import rasterio
-import numpy as np
+# ML processing
+from deepforest import main
+
+# Visualization
+import matplotlib.pyplot as plt
+import cv2
+from PIL import Image
+
+# Internal modules
+from modules.las_to_file_creator import LasToFileCreator
 
 
-def replace_zeros_with_nan(input_tif, output_tif):
+def replace_zeros_with_nan(input_tif, output_tif, nan_val=np.nan):
     """
     Opens a GeoTIFF, sets all zero values to NaN, and saves the result as a new GeoTIFF.
 
@@ -25,11 +31,11 @@ def replace_zeros_with_nan(input_tif, output_tif):
     """
     with rasterio.open(input_tif) as src:
         profile = src.profile
-        data = src.read()  # shape: (bands, rows, cols)
+        data = src.read()
 
         # Replace 0s with NaN
         data = data.astype('float32')  # Ensure float32 to support NaN
-        data[data == 0] = np.nan
+        data[data == 0] = nan_val
 
         # Update profile to reflect float32 data
         profile.update(dtype='float32', nodata=np.nan)
@@ -100,9 +106,8 @@ def prepare_and_execute_df(output_path_tiff, pandas_output_path, poly_output_pat
         model = main.deepforest()
         model.load_model('weecology/deepforest-tree')
 
-
         # img = model.predict_image(path=output_path_prep, return_plot=return_plot)
-        img = model.predict_tile(output_path_tiff_nan, return_plot=return_plot, patch_size=300, patch_overlap=0.25)
+        img = model.predict_tile(output_path_tiff_nan, return_plot=return_plot, patch_size=150, patch_overlap=0.15)
 
         if not return_plot:
             # Save output so that deepforest only has to work once
@@ -129,37 +134,41 @@ def main_execution():
     parser = argparse.ArgumentParser()
 
     # Path for deepforest result
-    pandas_path = "/home/mcclelland/application_data/more_kacheln/results/geopandas/"
+    output_path_df_pd_folder = "/home/mcclelland/application_data/more_kacheln/results/geopandas/"
 
     # Image paths for deepforest
-    pandas_output = pandas_path + "test_tile_pd.geojson"
-    folder = "/home/mcclelland/application_data/deepforest/"
-    input_path_test = "/home/mcclelland/application_data/deepforest/test_tiled.tif"
-    sample_tiff_output = "/home/mcclelland/application_data/deepforest/test_tiled_2_160_13_0.5.tiff"
-    output_path_polys = "/home/mcclelland/application_data/deepforest/test_tiled_2_160_13_det_squ_0.5.geojson"
-    output_path_polys_c = "/home/mcclelland/application_data/deepforest/test_tiled_160_13_det_circ_0.5.geojson"
+    output_path_df_pd_object = output_path_df_pd_folder + "test_tile_pd.geojson"
+    output_path_df_results = "/home/mcclelland/application_data/deepforest_output/"
+
+    # Paths to test file
+    input_path_test = output_path_df_results + "test_tiled.tif"
+    sample_tiff_output = output_path_df_results + "test_tiled_2_160_13_0.5.tiff"
+    output_path_polys = output_path_df_results + "test_tiled_2_160_13_det_squ_0.5.geojson"
+    output_path_polys_c = output_path_df_results + "test_tiled_160_13_det_circ_0.5.geojson"
 
     # Small cropped area
-    # pandas_output = pandas_path + "cropped_pd.geojson"
-    # input_path = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
-    # sample_tiff_output = "/home/mcclelland/application_data/deepforest/1km_537_5931_crop_sin_trees_150_25_1.0.tiff"
-    # output_path_polys = "/home/mcclelland/application_data/deepforest/1km_537_5931_crop_sin_trees_150_25_det_squ_1.0.geojson"
-    # output_path_polys_c = "/home/mcclelland/application_data/deepforest/1km_537_5931_crop_sin_trees_150_25_det_circ_1.0.geojson"
+    # output_path_df_pd_object = output_path_df_pd_folder + "cropped_pd.geojson"
+    input_path = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
+    sample_img_output = output_path_df_results + "1km_537_5931_crop_sin_trees_0.2_test_2.png"
+
+    sample_tiff_output = output_path_df_results + "1km_537_5931_crop_sin_trees_0.2_test_2.tiff"
+    #output_path_polys = output_path_df_results + "1km_537_5931_crop_sin_trees_150_25_det_squ_1.0.geojson"
+    #output_path_polys_c = output_path_df_results + "1km_537_5931_crop_sin_trees_150_25_det_circ_1.0.geojson"
 
     # Paths for saskia
-    # pandas_output = pandas_path + "saskia1_pd.geojson"
+    # output_path_df_pd_object = output_path_df_pd_folder + "saskia1_pd.geojson"
     # input_path = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/saskia1.laz"
     # sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15.tiff"
     # output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15_det_squ.geojson"
     # output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/saskia1_100_15_det_circ.geojson"
 
     # Path for NIl
-    input_path = "/home/mcclelland/application_data/more_kacheln/NILS/hamburg1.las"
-    pandas_output = pandas_path + "hamburg1_300_25_pd.geojson"
-    sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_0.5.tiff"
-    sample_tiff_output_2 = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_0.5_corr.tiff"
-    output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_300_25_det_squ_0.5.geojson"
-    output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_300_25_det_circ_0.5.geojson"
+    # input_path = "/home/mcclelland/application_data/more_kacheln/NILS/hamburg1.las"
+    # output_path_df_pd_object = output_path_df_pd_folder + "hamburg150_15_pd.geojson"
+    # sample_tiff_output = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_1.0.tiff"
+    # sample_tiff_output_2 = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_1.0_corr.tiff"
+    # output_path_polys = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_150_15_det_squ_1.0.geojson"
+    # output_path_polys_c = "/home/mcclelland/application_data/more_kacheln/results/hamburg1_150_15_det_circ_1.0.geojson"
 
     # Paths to example deepforest data
     #sample_img = "/home/mcclelland/miniconda3/envs/deepforest/lib/python3.12/site-packages/deepforest/data/OSBS_029.png"
@@ -168,22 +177,30 @@ def main_execution():
     # raster_path = "/home/mcclelland/miniconda3/envs/deepforest/lib/python3.12/site-packages/deepforest/data/test_tiled.tif"
     # output_path_det = "/home/mcclelland/application_data/crop_output/" + "test_tiled_det.png"
 
-    #LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, smooth_shadows=False,
-    #                                    smoothing_sigma=1.5)
+    #LasToFileCreator.las_to_topview_png(input_path, sample_img_output, downscale=True, down_scale_factor=0.2)
+    LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=True, down_scale_factor=0.2)
 
     #LasToFileCreator.compare_geotiffs(input_path_test, sample_tiff_output)
     #LasToFileCreator.prepare_geotiff_for_deepforest(sample_tiff_output, input_path_test, sample_tiff_output_2)
 
-    prepare_and_execute_df(sample_tiff_output, pandas_output, output_path_polys, output_path_polys_c)
+    #prepare_and_execute_df(sample_tiff_output, output_path_df_pd_object, output_path_polys, output_path_polys_c)
 
+
+    # This is for looping numbered images.
     for i in range(0,0):
-        input_path = input_path.replace("saskia1" , "saskia" + str(i))
-        pandas_output = pandas_output.replace("saskia1" , "saskia" + str(i))
-        sample_tiff_output = sample_tiff_output.replace("saskia1" , "saskia" + str(i))
-        output_path_polys = output_path_polys.replace("saskia1" , "saskia" + str(i))
-        output_path_polys_c = output_path_polys_c.replace("saskia1" , "saskia" + str(i))
+        input_path = input_path.replace("hamburg1" , "hamburg" + str(i))
+        output_path_df_pd_object = output_path_df_pd_object.replace("hamburg1" , "hamburg" + str(i))
+        sample_tiff_output = sample_tiff_output.replace("hamburg1" , "hamburg" + str(i))
+        sample_tiff_output_2 = sample_tiff_output_2.replace("hamburg1", "hamburg" + str(i))
+        output_path_polys = output_path_polys.replace("hamburg1" , "hamburg" + str(i))
+        output_path_polys_c = output_path_polys_c.replace("hamburg1" , "hamburg" + str(i))
 
-        prepare_and_execute_df(input_path, sample_tiff_output, pandas_output, output_path_polys, output_path_polys_c)
+        LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, smooth_shadows=False,
+                                            smoothing_sigma=1.5)
+
+        LasToFileCreator.match_geotiff_histogramm(sample_tiff_output, input_path_test, sample_tiff_output_2)
+
+        prepare_and_execute_df(sample_tiff_output_2, output_path_df_pd_object, output_path_polys, output_path_polys_c)
 
 
 
