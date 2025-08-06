@@ -1,17 +1,24 @@
+import time
 import laspy
-import numpy as np
-import geopandas as gpd
 import geojson
 import json
 import random
+
+import numpy as np
+import geopandas as gpd
 from shapely.geometry import MultiPoint, mapping
 from shapely import concave_hull
+
+# Clustering methods
 from sklearn.cluster import DBSCAN
 from sklearn.neighbors import NearestNeighbors
 import hdbscan
+
+# For interpolation of ground points
 from scipy.interpolate import RegularGridInterpolator, griddata
+
 import matplotlib.pyplot as plt
-import time
+
 
 
 class PlantClusterDetector:
@@ -77,7 +84,7 @@ class PlantClusterDetector:
             labels = db.fit_predict(xyz)
 
         n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
-        print(f"✅ Detected {n_clusters} clusters (excluding noise)")
+        print(f"Detected {n_clusters} clusters (excluding noise)")
 
         PlantClusterDetector._write_clustered_las(
             las=las,
@@ -97,12 +104,13 @@ class PlantClusterDetector:
         end_time = time.time()
         elapsed_time = end_time - start_time
 
-        print(f"⏱️ Processing time: {elapsed_time:.2f} seconds")
+        print(f"Processing time: {elapsed_time:.2f} seconds")
 
     @staticmethod
-    def create_normalized_las(old_las_path, new_las_path):
+    def create_normalized_las_interp_ground(old_las_path, new_las_path):
         """
         Generates a normalized LAS file (ground height subtracted).
+        Interpolates between ground points (class 2).
         Visualizes DEM for inspection.
         """
         las = laspy.read(old_las_path)
@@ -256,33 +264,5 @@ class PlantClusterDetector:
 
         return filtered_coords, new_distances, new_indices
 
-    @staticmethod
-    def adjust_hdbscan_params(original_min_cluster_size, original_min_samples,
-                              original_voxel_size, new_voxel_size):
-        """
-        Scale HDBSCAN parameters inversely with voxel size increase.
-
-        Parameters:
-            original_min_cluster_size (int): Baseline min_cluster_size.
-            original_min_samples (int): Baseline min_samples.
-            original_voxel_size (float): Original voxel size (meters).
-            new_voxel_size (float): New voxel size (meters).
-
-        Returns:
-            (int, int): Adjusted min_cluster_size, min_samples.
-        """
-        voxel_scale_factor = (new_voxel_size / original_voxel_size) ** 3  # 3D density scaling
-
-        # Parameters should shrink as density drops
-        scaling_factor = 1 / voxel_scale_factor
-
-        # Avoid shrinking too small
-        min_factor = 0.1  # Tune this safeguard as needed
-        scaling_factor = max(scaling_factor, min_factor)
-
-        new_min_cluster_size = max(2, int(original_min_cluster_size * scaling_factor))
-        new_min_samples = max(2, int(original_min_samples * scaling_factor))
-
-        return new_min_cluster_size, new_min_samples
 
 

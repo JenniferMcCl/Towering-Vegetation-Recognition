@@ -134,7 +134,7 @@ def main():
     input_lidar_aoi_trees = cropped_folder + "1km_537_5931_crop_sin_trees_2.las"
 
     # This is to normalize by interpolated DEM taking the pixel with ground class values 0
-    #PlantClusterDetector.create_normalized_las(input_lidar_downs,input_lidar_merged_n)
+    #PlantClusterDetector.create_normalized_las(input_lidar_aoi_downs,input_lidar_merged_n)
     #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop_2, input_lidar_aoi_crop_2_n)
 
     lidar_lab_result = cropped_folder + "1km_538_5930_crop_seg_2_lab.tif"
@@ -147,8 +147,8 @@ def main():
     output_downs_class_geoj_2 = cropped_folder + "1km_537_5930_crop_class"
     output_downs_class_geoj_3 = cropped_folder + "1km_537_5930_crop_50m_class"
 
-    output_path_cluster = experim_output_folder + "1km_538_5930_crop_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
-    output_path_cluster_2 = experim_output_folder + "altes_land_n_downs_cluster_7-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster = experim_output_folder + "1km_538_5930_downs_crop_50-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster_2 = experim_output_folder + "altes_land_n_downs_cluster_50-70-zFa-zFi_CC_N_HDBSCAN"
     #output_path_cluster_2 = experim_output_folder + "1km_538_5930_n_downs_7-70-zFa-zFi_CC_N_HDBSCAN"
 
     # This is to create a png from las file rgb values
@@ -157,31 +157,14 @@ def main():
     # This is to create either a las or geojson file where the points are colored by their given classification
     #PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
 
-    original_min_cluster_size = 50
-    original_min_samples = 70
-    original_voxel_size = 1.0
-
-    # Downsampling to voxel size 15
-    new_voxel_size = 15.0
-
-    new_cluster_size, new_samples = PlantClusterDetector.adjust_hdbscan_params(
-        original_min_cluster_size,
-        original_min_samples,
-        original_voxel_size,
-        new_voxel_size
-    )
-
-    print(f"Adjusted min_cluster_size: {new_cluster_size}")
-    print(f"Adjusted min_samples: {new_samples}")
-
     dbscan = True
 
     if dbscan:
         #This detects clusters with either DBSCAN or HDBSCN depending on the given parameters
-        PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_merged_n,
-                                                               output_path=output_path_cluster_2,
+        PlantClusterDetector.detect_plant_clusters_with_dbscan(las_path=input_lidar_aoi_downs,
+                                                               output_path=output_path_cluster,
                                                                eps=0.7,
-                                                               min_samples=new_samples,
+                                                               min_samples=70,
                                                                use_height=False,
                                                                all_classes=False,
                                                                create_geojson=True,
@@ -189,25 +172,25 @@ def main():
                                                                concav_hull=True,
                                                                epsg="25832",
                                                                use_hdbscan=True,
-                                                               min_cluster_size=new_cluster_size)
+                                                               min_cluster_size=50)
 
     # Create geojson with ids for all polygons in given geojson
-    PointCloudOps.assign_polygon_ids(output_path_cluster_2 + ".geojson", output_path_cluster_2 + "_col.geojson")
+    PointCloudOps.assign_polygon_ids(output_path_cluster + ".geojson", output_path_cluster + "_col.geojson")
 
     # Create geojson with ids for all central points of polygons in given geojson
-    PointCloudOps.generate_centroid_circles(output_path_cluster_2 + ".geojson", output_path_cluster_2 + "_col_p.geojson")
+    PointCloudOps.generate_centroid_circles(output_path_cluster + ".geojson", output_path_cluster + "_col_p.geojson")
 
     # This removes large and connected polygons from given geojson and creates geojson of result.
-    PlantClusterDetector.remove_large_and_connected_polygons(output_path_cluster_2 + ".geojson", 1000, output_path_cluster_2 + "_sm_polys_3.geojson",
+    PlantClusterDetector.remove_large_and_connected_polygons(output_path_cluster + ".geojson", 1000, output_path_cluster+ "_sm_polys_3.geojson",
                                                              True)
 
     # This detects line like polygon from given geojson above and given size, with a given alpha and creates 2 output geojsons.
     # 1. contains lines through all line like polygons detected, 2. contains all merged lines that are in given perpendicular
     # and maximum distance to each other
     PolygonLineCreator.detect_oriented_lines_from_polygons(
-       geojson_path=output_path_cluster_2+"_sm_polys_3.geojson",
-       output_path=output_path_cluster_2+"_sm_polys_3_ori_s_a2.3_l2.0.geojson",
-       output_path_m=output_path_cluster_2 + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
+       geojson_path=output_path_cluster+"_sm_polys_3.geojson",
+       output_path=output_path_cluster+"_sm_polys_3_ori_s_a2.3_l2.0.geojson",
+       output_path_m=output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
        max_angle_diff=5.0,
        max_perp_diff=3.0,
        max_dist=100.0,
