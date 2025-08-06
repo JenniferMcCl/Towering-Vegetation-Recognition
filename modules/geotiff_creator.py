@@ -1,13 +1,16 @@
 import os
 import time
+import laspy
+
 import numpy as np
 import pandas as pd
-import laspy
-import torch
-import torch.nn.functional as F
-import dask.dataframe as dd
+
 import rasterio
 from rasterio.transform import from_origin
+
+# For multithreaded interpolation
+import torch
+import torch.nn.functional as F
 
 
 class GeoTiffCreator:
@@ -234,3 +237,44 @@ class GeoTiffCreator:
             "MGRVI": (g ** 2 - r ** 2) / (g ** 2 + r ** 2 + epsilon)
         }
         return indices
+
+    @staticmethod
+    def convert_grayscale_float_to_int(tiff_path, tiff_path_out, method='round', dtype='int16'):
+        """
+        Converts a grayscale float GeoTIFF to integer and writes to a new file.
+
+        Parameters:
+            tiff_path (str): Input GeoTIFF file.
+            tiff_path_out (str): Output GeoTIFF file.
+            method (str): 'round', 'floor', or 'ceil'.
+            dtype (str): 'int8', 'int16', or 'int32'.
+        """
+        with rasterio.open(tiff_path) as src:
+            data = src.read(1)
+            nan_count = np.sum(data == 0)
+            print(nan_count)
+
+            if method == 'round':
+                int_data = np.round(data)
+            elif method == 'floor':
+                int_data = np.floor(data)
+            elif method == 'ceil':
+                int_data = np.ceil(data)
+            else:
+                raise ValueError("Method must be 'round', 'floor', or 'ceil'")
+
+            int_data = int_data.astype(dtype)
+
+            # Copy and update metadata
+            meta = src.meta.copy()
+            meta.update({
+                'dtype': dtype,
+                'nodata': 0,
+                'count': 1,
+                'compress': 'lzw'
+            })
+
+            with rasterio.open(tiff_path_out, 'w', **meta) as dst:
+                dst.write(int_data, 1)
+
+            print(f"Saved int {dtype} GeoTIFF to: {tiff_path_out}")
