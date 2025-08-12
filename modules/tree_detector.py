@@ -16,6 +16,8 @@ from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
 from scipy import ndimage
 
+from modules.las_to_file_creator import LasToFileCreator
+
 
 class TreeDetector:
     def __init__(self, resolution=0.5, min_tree_height=3.0,  max_tree_height=3.0, use_class_filter=False, vegetation_classes={3,4,5}):
@@ -33,7 +35,7 @@ class TreeDetector:
         self.vegetation_classes = vegetation_classes
 
 
-    def las_to_chm(self, las_path, save_path=None, int_nan=-32768):
+    def las_to_chm(self, las_path, chm_path=None, int_nan=-32768, downscale= True):
         """Generate CHM from LAS file by gridding DSM - DTM and optionally save GeoTIFF"""
 
         las = laspy.read(las_path)
@@ -51,45 +53,38 @@ class TreeDetector:
             mask = np.isin(classes, list(self.vegetation_classes))
             x, y, z = x[mask], y[mask], z[mask]
 
-        xmin, xmax = x.min(), x.max()
-        ymin, ymax = y.min(), y.max()
-        ncols = int((xmax - xmin) / self.resolution) + 1
-        nrows = int((ymax - ymin) / self.resolution) + 1
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x, y,
+                                                                                                           self.resolution,
+                                                                                                           downscale)
 
-        xi = ((x - xmin) / self.resolution).astype(int)
-        yi = ((ymax - y) / self.resolution).astype(int)  # flipped y
-
-        dsm = np.full((nrows, ncols), -np.inf)
+        dsm = np.full((height, width), -np.inf)
         for i in range(len(z)):
-            dsm[yi[i], xi[i]] = max(dsm[yi[i], xi[i]], z[i])
+            dsm[row[i], col[i]] = max(dsm[row[i], col[i]], z[i])
 
-        dtm = np.full((nrows, ncols), np.inf)
+        dtm = np.full((height, width), np.inf)
         for i in range(len(z)):
-            dtm[yi[i], xi[i]] = min(dtm[yi[i], xi[i]], z[i])
+            dtm[row[i], col[i]] = min(dtm[row[i], col[i]], z[i])
 
         chm = dsm - dtm
         invalid_mask = (chm < -150) | (chm > 150)
         chm[invalid_mask] = int_nan
         chm[chm < self.min_tree_height] = int_nan
 
-        transform = from_origin(xmin, ymax, self.resolution, self.resolution)
+        with rasterio.open(
+                chm_path,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=1,
+                dtype=chm.dtype,
+                crs="EPSG:25832",
+                transform=transform,
+                nodata=int_nan
+        ) as dst:
+            dst.write(chm, 1)
 
-        if save_path:
-            profile = {
-                'driver': 'GTiff',
-                'height': nrows,
-                'width': ncols,
-                'count': 1,
-                'dtype': chm.dtype,
-                'crs': "ESPG:25832",
-                'transform': transform,
-                'nodata': int_nan
-            }
-
-            with rasterio.open(save_path, 'w', **profile) as dst:
-                dst.write(chm, 1)
-            print(f"CHM saved to {save_path}")
-
+        print(f"CHM saved to {chm_path}")
         return chm, transform
 
     def get_tree_tops_max(self, chm, footprint_radius=1):
