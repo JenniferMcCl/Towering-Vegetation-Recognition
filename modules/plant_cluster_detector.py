@@ -14,12 +14,6 @@ from sklearn.cluster import DBSCAN
 from sklearn.neighbors import NearestNeighbors
 import hdbscan
 
-# For interpolation of ground points
-from scipy.interpolate import RegularGridInterpolator, griddata
-
-import matplotlib.pyplot as plt
-
-
 
 class PlantClusterDetector:
     """
@@ -105,49 +99,6 @@ class PlantClusterDetector:
         elapsed_time = end_time - start_time
 
         print(f"Processing time: {elapsed_time:.2f} seconds")
-
-    @staticmethod
-    def create_normalized_las_interp_ground(old_las_path, new_las_path, dem_plot_path):
-        """
-        Generates a normalized LAS file (ground height subtracted).
-        Interpolates between ground points (class 2).
-        Visualizes DEM for inspection.
-        """
-        las = laspy.read(old_las_path)
-        ground_mask = las.classification == 2
-        x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
-
-        grid_x, grid_y = np.meshgrid(
-            np.linspace(x.min(), x.max(), 1000),
-            np.linspace(y.min(), y.max(), 1000)
-        )
-
-        dem = griddata(
-            points=np.column_stack((x, y)),
-            values=z,
-            xi=(grid_x, grid_y),
-            method='linear'
-        )
-
-        plt.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower')
-        plt.colorbar(label="Elevation (m)")
-        plt.title("Interpolated DEM from Ground Points")
-        plt.savefig(dem_plot_path, dpi=300, bbox_inches="tight")
-        plt.show()
-
-        interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
-
-        coords_xy = np.vstack((las.y, las.x)).T
-        ground_z = interp(coords_xy)
-
-        invalid = np.isnan(ground_z)
-        print(f"Invalid ground_z points: {np.sum(invalid)}")
-        ground_z[invalid] = 0  # Or some fallback value like minimum ground level
-
-        las.z = las.z - ground_z
-
-        las.write(new_las_path)
-        print(f"Saved normalized LAS file to {new_las_path}")
 
     @staticmethod
     def remove_large_and_connected_polygons(geojson_path, max_area, output_path, remove_connected=False):

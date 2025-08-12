@@ -12,31 +12,41 @@
 import argparse
 from modules.las_to_file_creator import LasToFileCreator
 from modules.geotiff_creator import GeoTiffCreator
+from modules.plant_cluster_detector import PlantClusterDetector
+from modules.tree_detector import TreeDetector
 
 
 def main():
     parser = argparse.ArgumentParser()
 
-    lidar_folder_fuubio = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/"
-    lidar_folder_nils = "/home/mcclelland/application_data/more_kacheln/NILS/"
-    experim_output_folder = "/home/mcclelland/application_data/more_kacheln/results/"
-    cropped_output = "/home/mcclelland/application_data/more_kacheln/results/cropped/"
+    lidar_folder_fuubio = "/home/mcclelland/application_data/project_external/lidar_fuubio/"
+    experim_output_folder = "/home/mcclelland/application_data/project_external/results_fuubio/"
+    cropped_output = "/home/mcclelland/application_data/project_external/results_fuubio/cropped/"
 
-    path_tile = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/1km_556_5929.laz"
-    path_complete = "/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/saskia_area.laz"
-    path_cropped = "/home/mcclelland/application_data/more_kacheln/results/cropped/1km_555_5929_crop.laz"
+    path_tile = lidar_folder_fuubio + "1km_556_5929.laz"
+    path_cropped =cropped_output + "1km_555_5929_crop.laz"
+    path_cropped_n = experim_output_folder + "1km_555_5929_crop_n.laz"
+    path_cropped_dem_p = experim_output_folder + "1km_555_5929_crop_dem.png"
+    path_cropped_dem = experim_output_folder + "1km_555_5929_crop_dem.tiff"
+    path_cropped_chm = experim_output_folder + "1km_555_5929_crop_chm.tiff"
 
-    #LasToFileCreator.las_to_geotiff(lidar_folder_fuubio + "saskia_area.laz", experim_output_folder + "saskia_area_rgb.tiff")
-    #LasToFileCreator.las_to_geotiff_p2r_rgb(path_cropped, experim_output_folder + "1km_555_5929_crop_10_b_rgb_vi_0.2_int_old.tiff")
+    LasToFileCreator.create_normalized_las_and_dem_img(path_cropped, path_cropped_n, path_cropped_dem_p)
 
-    GeoTiffCreator.las_to_geotiff(path_complete, experim_output_folder + "saskia_entrire_area_10_b_rgb_vi_1.0_interp.tiff")
+    LasToFileCreator.create_raster_dem_from_ground(path_cropped, path_cropped_dem)
 
-    #LasToFileCreator.las_to_geotiff_dask("/home/mcclelland/application_data/more_kacheln/FUUBIO/saskia/1km_555_5928.laz",
-    #                                        experim_output_folder + "1km_555_5928_10_b_rgb_vi_1.0.tiff")
+    TreeDetector(
+        resolution=0.5,
+        min_tree_height=0.5,
+        max_tree_height=20.0).las_to_chm(path_cropped, path_cropped_chm, -32768)
 
-    # This is to normalize by interpolated DEM taking the pixel with ground class values 0
-    #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop,input_lidar_aoi_crop_n)
-    #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop_2, input_lidar_aoi_crop_2_n)
+    GeoTiffCreator.las_to_geotiff(path_cropped, experim_output_folder + "1km_556_5929_crop_VI_0.5.tiff",
+        downscale = True,
+        down_scale_factor = 0.5,
+        include_height = True,
+        include_vi = True,
+        interpolate = False,
+        mask_veg=False,
+        rgb_nan =-32768)
 
     print("Success!")
 

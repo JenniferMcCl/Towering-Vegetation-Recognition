@@ -28,6 +28,8 @@ from scipy.ndimage import gaussian_filter
 from scipy.interpolate import griddata
 
 # For visualization
+# For interpolation of ground points
+from scipy.interpolate import RegularGridInterpolator, griddata
 import matplotlib.pyplot as plt
 
 from shapely.geometry import MultiPoint, mapping
@@ -89,105 +91,6 @@ class LasToFileCreator:
         return lat_tile_id, lon_tile_id, epsg_code, timestamp, point_count
 
     @staticmethod
-    def interpolate_nans_torch(arr):
-        """Fill NaNs in a 2D array using PyTorch nearest-neighbor."""
-        arr_t = torch.tensor(arr, dtype=torch.float32)
-        nan_mask = torch.isnan(arr_t)
-        if not nan_mask.any():
-            return arr  # nothing to do
-
-        # coords of known values
-        known_coords = torch.nonzero(~nan_mask, as_tuple=False)
-        known_vals = arr_t[~nan_mask]
-
-        # coords of NaNs
-        nan_coords = torch.nonzero(nan_mask, as_tuple=False)
-
-        # compute nearest neighbor distances
-        dists = torch.cdist(nan_coords.float(), known_coords.float())
-        nearest_idx = torch.argmin(dists, dim=1)
-
-        # fill NaNs
-        arr_t[nan_mask] = known_vals[nearest_idx]
-        return arr_t.numpy()
-
-    @staticmethod
-    def create_normalized_las_and_dem(old_las_path, dem_path, down_scale_factor=0.5, downscale=True):
-        """
-        Creates DEM from ground points using Pandas groupby + PyTorch NaN interpolation,
-        saves DEM to GeoTIFF.
-        """
-
-        # --- 1. Load LAS ---
-        las = laspy.read(old_las_path)
-        ground_mask = las.classification == 2  # ground points
-        x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
-
-        # Shift to origin
-        x_shifted = x - x.min()
-        y_shifted = y - y.min()
-
-        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
-
-        # Compute grid size
-        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
-        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
-        print(f"Output image: {width} x {height} pixels")
-
-        # Convert to pixel indices
-        col = np.floor(x_shifted / pixel_size).astype(int)
-        row = height - np.floor(y_shifted / pixel_size).astype(int) - 1
-
-        # Clip to valid range
-        col = np.clip(col, 0, width - 1)
-        row = np.clip(row, 0, height - 1)
-
-        # --- 4. DataFrame aggregation ---
-        pdf = pd.DataFrame({
-            "row": row,
-            "col": col,
-            "z": [LasToFileCreator.extract_scalar_z(val) for val in z]
-        })
-        pdf = pdf.dropna(subset=["z"]).copy()
-        df_min = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="first")
-
-        # Create DEM array filled with NaN (height first, then width!)
-        dem = np.full((height, width), np.nan, dtype=np.float32)
-        dem[df_min["row"].astype(int), df_min["col"].astype(int)] = df_min["z"]
-
-        # --- 6. Interpolate NaNs with Torch ---
-        dem_filled = LasToFileCreator.interpolate_nans_torch(dem)
-
-        # --- 7. Save DEM ---
-        transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
-        with rasterio.open(
-                dem_path,
-                'w',
-                driver='GTiff',
-                height=height,
-                width=width,
-                count=1,
-                dtype=dem_filled.dtype,
-                crs="EPSG:25832",
-                transform=transform
-        ) as dst:
-            dst.write(dem_filled, 1)
-
-        print(f"DEM saved to {dem_path}")
-
-        # --- 10. Plot DEM ---
-        plt.imshow(dem_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower', cmap='terrain')
-        plt.colorbar(label="Elevation (m)")
-        plt.title("DEM from Ground Points (Torch NaN Interpolation)")
-        plt.show()
-
-    @staticmethod
-    def extract_scalar_z(val):
-        if isinstance(val, (np.ndarray, list, laspy.point.dims.ScaledArrayView)):
-            return float(val[0]) if len(val) > 0 else np.nan
-        return float(val)
-
-    @staticmethod
     def las_to_rgb_geotiff(las_path: str, output_tiff_path: str,
                            downscale: bool = True, down_scale_factor: float = 1.0):
         """
@@ -217,24 +120,12 @@ class LasToFileCreator:
             g = np.full_like(y, 255, dtype=np.uint8)
             b = np.full_like(z, 255, dtype=np.uint8)
 
-        # Shift coordinates
-        x_min, y_min = x.min(), y.min()
-        x_shifted = x - x_min
-        y_shifted = y - y_min
-
-        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
-
-        width = np.ceil(x_shifted.max() / pixel_size).astype(int)
-        height = np.ceil(y_shifted.max() / pixel_size).astype(int)
-
-        print(f"Output image: {width} x {height} pixels")
-
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x, y,
+                                                                                                           down_scale_factor,
+                                                                                                           downscale)
         img_r = np.zeros((height, width), dtype=np.float32)
         img_g = np.zeros((height, width), dtype=np.float32)
         img_b = np.zeros((height, width), dtype=np.float32)
-
-        col = (x_shifted / pixel_size).astype(int)
-        row = height - (y_shifted / pixel_size).astype(int) - 1
 
         img_r[row, col] = r
         img_g[row, col] = g
@@ -248,8 +139,6 @@ class LasToFileCreator:
         img_g = np.clip(img_g, 0, 255).astype(np.uint8)
         img_b = np.clip(img_b, 0, 255).astype(np.uint8)
         img_combined = np.stack([img_r, img_g, img_b], axis=0)  # Shape: (3, height, width)
-
-        transform = from_origin(x_min, y_min + pixel_size * height, pixel_size, pixel_size)
 
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
 
@@ -272,136 +161,151 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def las_to_geotiff_p2r_rgb(las_path, output_tiff_path, downscale=True, down_scale_factor=1.0, include_height=True, include_vi=True, interpolate=False):
+    def create_raster_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True):
+        """
+        Creates DEM from ground points using Pandas groupby + PyTorch NaN interpolation,
+        saves DEM to GeoTIFF.
+        """
+        las = laspy.read(old_las_path)
+        ground_mask = las.classification == 2  # ground points
+        x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        # Read LAS
-        las = laspy.read(las_path)
-        x, y, z = las.x, las.y, las.z
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x,y,down_scale_factor, downscale)
 
-        # RGB handling (convert to float32 for normalization)
-        red = las.red.astype(np.float32)
-        green = las.green.astype(np.float32)
-        blue = las.blue.astype(np.float32)
-
-        print("Las Data read.")
-
-        if red.max() > 255:
-            red = (red / 65535.0) * 255
-            green = (green / 65535.0) * 255
-            blue = (blue / 65535.0) * 255
-
-        # Shift coordinates
-        x_min, y_min = x.min(), y.min()
-        x_shifted = x - x_min
-        y_shifted = y - y_min
-
-        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
-
-        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
-        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
-
-        print(f"Output image: {width} x {height} pixels")
-
-        col = (x_shifted / pixel_size).astype(int)
-        row = height - (y_shifted / pixel_size).astype(int) - 1
-
-        raster_r = np.full((height, width), np.nan, dtype=np.float32)
-        raster_g = np.full((height, width), np.nan, dtype=np.float32)
-        raster_b = np.full((height, width), np.nan, dtype=np.float32)
-        raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
-
-        raster_r[row, col] = red
-        raster_g[row, col] = green
-        raster_b[row, col] = blue
-        raster_z[row, col] = z if include_height else None
-
-        transform = from_origin(x_min, y_min + pixel_size * height, pixel_size, pixel_size)
-
-        print("Raster created. Las Data transformed. Mask created.")
-
-        col_indices = (x_shifted / pixel_size).astype(int)
-        row_indices = height - (y_shifted / pixel_size).astype(int) - 1
-
-        # Create a regular pandas DataFrame first
+        # --- 4. DataFrame aggregation ---
         pdf = pd.DataFrame({
-            "row": row_indices,
-            "col": col_indices,
-            "r": red,
-            "g": green,
-            "b": blue,
-            "z": z
+            "row": row,
+            "col": col,
+            "z": [LasToFileCreator.extract_scalar_z(val) for val in z]
         })
+        pdf = pdf.dropna(subset=["z"]).copy()
+        df_min = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="first")
 
-        if include_height:
-            pdf["z"] = pdf["z"].apply(
-                lambda x: float(x[0]) if isinstance(x, (list, np.ndarray, laspy.point.dims.ScaledArrayView)) else float(
-                    x))
+        # Create DEM array filled with NaN (height first, then width!)
+        dem = np.full((height, width), np.nan, dtype=np.float32)
+        dem[df_min["row"].astype(int), df_min["col"].astype(int)] = df_min["z"]
 
-            # Keep only the highest point (max z) per (row, col)
-            df_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
-            raster_r[df_max["row"], df_max["col"]] = df_max["r"]
-            raster_g[df_max["row"], df_max["col"]] = df_max["g"]
-            raster_b[df_max["row"], df_max["col"]] = df_max["b"]
-            raster_z[df_max["row"], df_max["col"]] = df_max["z"]
-
-        print("Raster filled.")
-
-        veg_indexies = {}
-        if include_vi:
-            veg_indexies = LasToFileCreator.calculate_vegetation_indices_old(raster_r, raster_g, raster_b)
-
-        print("VI calculated.")
-
-        # Optionally interpolate or replace NaNs
-        if interpolate:
-            raster_r = LasToFileCreator.interpolate_nans(raster_r)
-            raster_g = LasToFileCreator.interpolate_nans(raster_g)
-            raster_b = LasToFileCreator.interpolate_nans(raster_b)
-
-            if include_height:
-                raster_z = LasToFileCreator.interpolate_nans(raster_z)
-
-        os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
-
-        band_dtype = rasterio.float32 if include_height or include_vi else rasterio.uint8
-        band_count = 3 + int(include_height) + len(veg_indexies)
+        # --- 6. Interpolate NaNs with Torch ---
+        dem_filled = LasToFileCreator.interpolate_nans_ground_values(dem)
 
         with rasterio.open(
-                output_tiff_path,
+                dem_path,
                 'w',
                 driver='GTiff',
                 height=height,
                 width=width,
-                count=band_count,
-                dtype=band_dtype,
-                crs='EPSG:25832',
+                count=1,
+                dtype=dem_filled.dtype,
+                crs="EPSG:25832",
                 transform=transform
         ) as dst:
-            # Band 1: Red (ensure range 0–255 and correct type)
-            dst.write(np.clip(raster_r, 0, 255).astype(rasterio.float32), 1)
-            dst.update_tags(1, description='Red')
+            dst.write(dem_filled, 1)
 
-            # Band 2: Green
-            dst.write(np.clip(raster_g, 0, 255).astype(rasterio.float32), 2)
-            dst.update_tags(2, description='Green')
+        print(f"DEM saved to {dem_path}")
 
-            # Band 3: Blue
-            dst.write(np.clip(raster_b, 0, 255).astype(rasterio.float32), 3)
-            dst.update_tags(3, description='Blue')
+        # --- 10. Plot DEM ---
+        plt.imshow(dem_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower', cmap='terrain')
+        plt.colorbar(label="Elevation (m)")
+        plt.title("DEM from Ground Points (Torch NaN Interpolation)")
+        plt.show()
 
-            band_idx = 4
-            if include_height:
-                dst.write(raster_z.astype(rasterio.float32), band_idx)
-                dst.update_tags(band_idx, description='Height (max Z)')
-                band_idx += 1
+    @staticmethod
+    def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path):
+        """
+        Generates a normalized LAS file (ground height subtracted).
+        Interpolates between ground points (class 2).
+        Visualizes DEM for inspection.
+        """
+        las = laspy.read(old_las_path)
+        ground_mask = las.classification == 2
+        x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-            if include_vi:
-                for name, vi_array in veg_indexies.items():
-                    dst.write(vi_array.astype(rasterio.float32), band_idx)
-                    dst.update_tags(band_idx, description=f'{name} vegetation index')
-                    band_idx += 1
+        grid_x, grid_y = np.meshgrid(
+            np.linspace(x.min(), x.max(), 1000),
+            np.linspace(y.min(), y.max(), 1000)
+        )
 
-        print(f"✅ Saved {band_count}-band GeoTIFF to {output_tiff_path}")
+        dem = griddata(
+            points=np.column_stack((x, y)),
+            values=z,
+            xi=(grid_x, grid_y),
+            method='linear'
+        )
+
+        plt.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower')
+        plt.colorbar(label="Elevation (m)")
+        plt.title("Interpolated DEM from Ground Points")
+        plt.savefig(dem_plot_path, dpi=300, bbox_inches="tight")
+        plt.show()
+
+        interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
+
+        coords_xy = np.vstack((las.y, las.x)).T
+        ground_z = interp(coords_xy)
+
+        invalid = np.isnan(ground_z)
+        print(f"Invalid ground_z points: {np.sum(invalid)}")
+        ground_z[invalid] = 0  # Or some fallback value like minimum ground level
+
+        las.z = las.z - ground_z
+
+        las.write(new_las_path)
+        print(f"Saved normalized LAS file to {new_las_path}")
+
+    # Helpers for DEM and raster creation
+    @staticmethod
+    def interpolate_nans_ground_values(arr):
+        """Fill NaNs in a 2D array using PyTorch nearest-neighbor."""
+        arr_t = torch.tensor(arr, dtype=torch.float32)
+        nan_mask = torch.isnan(arr_t)
+        if not nan_mask.any():
+            return arr  # nothing to do
+
+        # coords of known values
+        known_coords = torch.nonzero(~nan_mask, as_tuple=False)
+        known_vals = arr_t[~nan_mask]
+
+        # coords of NaNs
+        nan_coords = torch.nonzero(nan_mask, as_tuple=False)
+
+        # compute nearest neighbor distances
+        dists = torch.cdist(nan_coords.float(), known_coords.float())
+        nearest_idx = torch.argmin(dists, dim=1)
+
+        # fill NaNs
+        arr_t[nan_mask] = known_vals[nearest_idx]
+        return arr_t.numpy()
+
+    @staticmethod
+    def extract_scalar_z(val):
+        if isinstance(val, (np.ndarray, list, laspy.point.dims.ScaledArrayView)):
+            return float(val[0]) if len(val) > 0 else np.nan
+        return float(val)
+
+    @staticmethod
+    def get_raster_and_shifted(x,y, down_scale_factor=0.5, downscale=True):
+        # Shift to origin
+        x_shifted = x - x.min()
+        y_shifted = y - y.min()
+
+        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
+
+        # Compute grid size
+        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
+        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
+        print(f"Output image: {width} x {height} pixels")
+
+        # Convert to pixel indices
+        col = np.floor(x_shifted / pixel_size).astype(int)
+        row = height - np.floor(y_shifted / pixel_size).astype(int) - 1
+
+        # Clip to valid range
+        col = np.clip(col, 0, width - 1)
+        row = np.clip(row, 0, height - 1)
+
+        transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
+
+        return width, height, col, row, x_shifted, y_shifted, transform
 
     @staticmethod
     def predictions_to_geospatial(predictions, raster_path):

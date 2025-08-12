@@ -12,6 +12,8 @@ from rasterio.transform import from_origin
 import torch
 import torch.nn.functional as F
 
+from modules.las_to_file_creator import LasToFileCreator
+
 
 class GeoTiffCreator:
     """
@@ -54,17 +56,7 @@ class GeoTiffCreator:
             blue = (blue / 65535.0) * 255
 
         # Step 3: Coordinate shifting & grid definition
-        x_shifted = x - x.min()
-        y_shifted = y - y.min()
-        pixel_size = 1.0 * down_scale_factor if downscale else 1.0
-
-        width = np.ceil(x_shifted.max() / pixel_size).astype(int)
-        height = np.ceil(y_shifted.max() / pixel_size).astype(int)
-
-        print(f"Output image: {width} x {height} pixels")
-
-        col = (x_shifted / pixel_size).astype(int)
-        row = height - (y_shifted / pixel_size).astype(int) - 1
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x,y,down_scale_factor, downscale)
 
         # Step 4: Raster initialization
         raster_r = np.full((height, width), np.nan, dtype=np.float32)
@@ -132,11 +124,11 @@ class GeoTiffCreator:
 
         # Step 8: Interpolate NaNs
         if interpolate:
-            raster_r = GeoTiffCreator.interpolate_nans_pytorch(raster_r, np.nan)
-            raster_g = GeoTiffCreator.interpolate_nans_pytorch(raster_g, np.nan)
-            raster_b = GeoTiffCreator.interpolate_nans_pytorch(raster_b, np.nan)
+            raster_r = GeoTiffCreator.interpolate_nans_rgb(raster_r, np.nan)
+            raster_g = GeoTiffCreator.interpolate_nans_rgb(raster_g, np.nan)
+            raster_b = GeoTiffCreator.interpolate_nans_rgb(raster_b, np.nan)
             if include_height:
-                raster_z = GeoTiffCreator.interpolate_nans_pytorch(raster_z, np.nan)
+                raster_z = GeoTiffCreator.interpolate_nans_rgb(raster_z, np.nan)
             print(f" Interpolation completed ({time.time() - start:.2f}s)")
 
         if mask_veg:
@@ -158,7 +150,6 @@ class GeoTiffCreator:
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
         band_count = 4 + int(include_height) + len(vi_bands)
         band_dtype = rasterio.float32
-        transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
 
         with rasterio.open(
             output_tiff_path,
@@ -203,11 +194,8 @@ class GeoTiffCreator:
         return float(val)
 
     @staticmethod
-    def interpolate_nans_pytorch(arr_np, rgb_nan):
-        # Step 1: Make a copy and ensure all invalids (0 or nan) are treated as missing
+    def interpolate_nans_rgb(arr_np, rgb_nan):
         arr = np.copy(arr_np)
-
-        # Mask for valid data: values not nan and not 0
         mask = (~np.isnan(arr))
 
         print(f"Input shape: {arr.shape}")
