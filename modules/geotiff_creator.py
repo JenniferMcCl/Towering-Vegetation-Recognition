@@ -28,6 +28,7 @@ class GeoTiffCreator:
         include_height: bool = True,
         include_vi: bool = True,
         interpolate: bool = True,
+        mask_veg:bool = False,
         rgb_nan:int=-32768
     ):
         """
@@ -72,20 +73,19 @@ class GeoTiffCreator:
         raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
         raster_class = np.full((height, width), np.nan, dtype=np.int8)
         raster_r[row, col], raster_g[row, col], raster_b[row, col] = red, green, blue
-        raster_class[row, col] = classification.array
+        raster_class[row, col] = classification
         if include_height:
             raster_z[row, col] = z
 
         print(f"Initial rasters created ({time.time() - start:.2f}s)")
 
-        create_mask = False
+        veg_classes = {3, 4, 5}
 
-        if create_mask:
+        if mask_veg:
             # Step 5: Create classification mask
             class_array = np.full((height, width), np.nan, dtype=np.float32)
             class_array[row, col] = classification
-            valid_classes = {3, 4, 5}
-            valid_mask = np.isin(class_array, list(valid_classes))
+            valid_mask = np.isin(class_array, list(veg_classes))
             invalid_mask = ~valid_mask
 
         # Step 6: Raster aggregation via Pandas (keep highest Z per pixel)
@@ -95,17 +95,31 @@ class GeoTiffCreator:
             "r": red,
             "g": green,
             "b": blue,
-            "class": classification.array,
-            "z": z
+            "class": classification,
+            "z": [GeoTiffCreator.extract_scalar_z(val) for val in z]
         })
         pdf = pdf.dropna(subset=["z"])
-        pdf["z"] = pdf["z"].map(GeoTiffCreator.extract_scalar_z)
         df_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
+        pdf_veg = pdf[pdf["class"].isin(veg_classes)]
+        pdf_nonveg = pdf[~pdf["class"].isin(veg_classes)]
+
+        # --- Take tallest vegetation per pixel ---
+        df_veg_max = pdf_veg.drop_duplicates(subset=["row", "col"], keep="last")
+
+        # --- For pixels with no vegetation, take tallest overall ---
+        pixels_with_veg = set(zip(df_veg_max["row"], df_veg_max["col"]))
+        df_nonveg_max = (
+            pdf_nonveg[~pdf_nonveg[["row", "col"]].apply(tuple, axis=1).isin(pixels_with_veg)]
+            .drop_duplicates(subset=["row", "col"], keep="last")
+        )
+
+        # --- Combine vegetation-preferred and fallback ---
+        df_max_veg = pd.concat([df_veg_max, df_nonveg_max], ignore_index=True)
 
         raster_r[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["r"]
         raster_g[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["g"]
         raster_b[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["b"]
-        raster_class[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["class"]
+        raster_class[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max_veg["class"]
         if include_height:
             raster_z[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["z"]
         print(f"Rasters filled using max Z per pixel ({time.time() - start:.2f}s)")
@@ -118,25 +132,32 @@ class GeoTiffCreator:
 
         # Step 8: Interpolate NaNs
         if interpolate:
-            raster_r = GeoTiffCreator.interpolate_nans_pytorch(raster_r)
-            raster_g = GeoTiffCreator.interpolate_nans_pytorch(raster_g)
-            raster_b = GeoTiffCreator.interpolate_nans_pytorch(raster_b)
+            raster_r = GeoTiffCreator.interpolate_nans_pytorch(raster_r, np.nan)
+            raster_g = GeoTiffCreator.interpolate_nans_pytorch(raster_g, np.nan)
+            raster_b = GeoTiffCreator.interpolate_nans_pytorch(raster_b, np.nan)
             if include_height:
-                raster_z = GeoTiffCreator.interpolate_nans_pytorch(raster_z)
+                raster_z = GeoTiffCreator.interpolate_nans_pytorch(raster_z, np.nan)
             print(f" Interpolation completed ({time.time() - start:.2f}s)")
 
-        if create_mask:
+        if mask_veg:
             # Step 9: Mask out invalid areas
-            raster_r[invalid_mask] = np.nan
-            raster_g[invalid_mask] = np.nan
-            raster_b[invalid_mask] = np.nan
+            raster_r[invalid_mask] = rgb_nan
+            raster_g[invalid_mask] = rgb_nan
+            raster_b[invalid_mask] = rgb_nan
             if include_height:
-                raster_z[invalid_mask] = np.nan
+                raster_z[invalid_mask] = rgb_nan
+
+        raster_r[np.nan] = rgb_nan
+        raster_g[np.nan] = rgb_nan
+        raster_b[np.nan] = rgb_nan
+
+        if include_height:
+            raster_z[np.nan] = rgb_nan
 
         # Step 10: Write to GeoTIFF
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
         band_count = 4 + int(include_height) + len(vi_bands)
-        band_dtype = rasterio.float32 if include_height or include_vi else rasterio.uint8
+        band_dtype = rasterio.float32
         transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
 
         with rasterio.open(
@@ -149,7 +170,7 @@ class GeoTiffCreator:
             dtype=band_dtype,
             crs='EPSG:25832',
             transform=transform,
-            nodata=np.nan
+            nodata=rgb_nan
         ) as dst:
             dst.write(np.clip(raster_r, 0, 255).astype(rasterio.float32), 1)
             dst.update_tags(1, description='Red')
@@ -182,7 +203,7 @@ class GeoTiffCreator:
         return float(val)
 
     @staticmethod
-    def interpolate_nans_pytorch(arr_np):
+    def interpolate_nans_pytorch(arr_np, rgb_nan):
         # Step 1: Make a copy and ensure all invalids (0 or nan) are treated as missing
         arr = np.copy(arr_np)
 
@@ -197,14 +218,13 @@ class GeoTiffCreator:
             return arr_np  # return original if too little data
 
         # Replace invalids (NaN or 0) with NaN for interpolation
-        arr[~mask] = np.nan
+        arr[~mask] = rgb_nan
 
         H, W = arr.shape
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
         # Convert to tensors
-        arr_tensor = torch.tensor(arr, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(
-            0)
+        arr_tensor = torch.tensor(arr, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(0)
         weight_mask = torch.tensor(mask.astype(np.float32), device=device).unsqueeze(0).unsqueeze(0)
 
         # Create interpolation grid
@@ -218,6 +238,7 @@ class GeoTiffCreator:
         # Interpolate
         interp = F.grid_sample(arr_tensor * weight_mask, grid, mode='bilinear', padding_mode='zeros',
                                align_corners=True)
+
         interp_weights = F.grid_sample(weight_mask, grid, mode='bilinear', padding_mode='zeros', align_corners=True)
 
         # Avoid division by zero
