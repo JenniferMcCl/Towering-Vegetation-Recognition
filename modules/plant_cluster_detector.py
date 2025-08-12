@@ -107,7 +107,7 @@ class PlantClusterDetector:
         print(f"Processing time: {elapsed_time:.2f} seconds")
 
     @staticmethod
-    def create_normalized_las_interp_ground(old_las_path, new_las_path):
+    def create_normalized_las_interp_ground(old_las_path, new_las_path, dem_plot_path):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -132,6 +132,7 @@ class PlantClusterDetector:
         plt.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower')
         plt.colorbar(label="Elevation (m)")
         plt.title("Interpolated DEM from Ground Points")
+        plt.savefig(dem_plot_path, dpi=300, bbox_inches="tight")
         plt.show()
 
         interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
