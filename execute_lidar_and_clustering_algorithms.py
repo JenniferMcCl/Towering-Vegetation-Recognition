@@ -21,6 +21,7 @@ from modules.point_cloud_ops import PointCloudOps
 from modules.plant_cluster_detector import PlantClusterDetector
 from modules.polygon_line_creator import PolygonLineCreator
 from modules.las_to_file_creator import LasToFileCreator
+from modules.tree_detector import TreeDetector
 
 
 def convert_las_to_ply(data_path, data_path_new):
@@ -150,6 +151,8 @@ def main():
     output_path_cluster = experim_output_folder + "1km_538_5930_downs_crop_50-70-zFa-zFi_CC_N_HDBSCAN"
     output_path_cluster_2 = experim_output_folder + "altes_land_n_downs_cluster_50-70-zFa-zFi_CC_N_HDBSCAN"
     #output_path_cluster_2 = experim_output_folder + "1km_538_5930_n_downs_7-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_det_trees = experim_output_folder + "1km_538_5930_n_downs_trees_2.5_max_det.geojson"
+    output_path_det_trees_2 = experim_output_folder + "1km_537_5930_n_downs_trees_2.5_cl_3_4_5_max_det.geojson"
 
     # This is to create a png from las file rgb values
     #LasToFileCreator.las_to_topview_png(input_lidar_aoi_trees, input_lidar_aoi_trees.replace(".las", "") + "_d_5.png", True, 5.0)
@@ -157,7 +160,17 @@ def main():
     # This is to create either a las or geojson file where the points are colored by their given classification
     #PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
 
-    dbscan = True
+    detector = TreeDetector(
+        resolution=0.5,
+        min_tree_height=2.5,
+        max_tree_height=20.0,
+        use_class_filter=False,
+        vegetation_classes={3,4,5}  # LAS class 5 = high vegetation
+    )
+
+    detector.create_tree_tops(input_lidar_aoi_crop_n, output_path_det_trees, False)
+
+    dbscan = False
 
     if dbscan:
         #This detects clusters with either DBSCAN or HDBSCN depending on the given parameters
@@ -175,30 +188,30 @@ def main():
                                                                min_cluster_size=50)
 
     # Create geojson with ids for all polygons in given geojson
-    PointCloudOps.assign_polygon_ids(output_path_cluster + ".geojson", output_path_cluster + "_col.geojson")
+    #PointCloudOps.assign_polygon_ids(output_path_cluster + ".geojson", output_path_cluster + "_col.geojson")
 
     # Create geojson with ids for all central points of polygons in given geojson
-    PointCloudOps.generate_centroid_circles(output_path_cluster + ".geojson", output_path_cluster + "_col_p.geojson")
+    #PointCloudOps.generate_centroid_circles(output_path_cluster + ".geojson", output_path_cluster + "_col_p.geojson")
 
     # This removes large and connected polygons from given geojson and creates geojson of result.
-    PlantClusterDetector.remove_large_and_connected_polygons(output_path_cluster + ".geojson", 1000, output_path_cluster+ "_sm_polys_3.geojson",
-                                                             True)
+    #PlantClusterDetector.remove_large_and_connected_polygons(output_path_cluster + ".geojson", 1000, output_path_cluster+ "_sm_polys_3.geojson",
+    #                                                         True)
 
     # This detects line like polygon from given geojson above and given size, with a given alpha and creates 2 output geojsons.
     # 1. contains lines through all line like polygons detected, 2. contains all merged lines that are in given perpendicular
     # and maximum distance to each other
-    PolygonLineCreator.detect_oriented_lines_from_polygons(
-       geojson_path=output_path_cluster+"_sm_polys_3.geojson",
-       output_path=output_path_cluster+"_sm_polys_3_ori_s_a2.3_l2.0.geojson",
-       output_path_m=output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
-       max_angle_diff=5.0,
-       max_perp_diff=3.0,
-       max_dist=100.0,
-       alpha=2.0,
-       min_length=2.0,
-       line_single=True,
-       line_merged=True
-    )
+    # PolygonLineCreator.detect_oriented_lines_from_polygons(
+    #    geojson_path=output_path_cluster+"_sm_polys_3.geojson",
+    #    output_path=output_path_cluster+"_sm_polys_3_ori_s_a2.3_l2.0.geojson",
+    #    output_path_m=output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
+    #    max_angle_diff=5.0,
+    #    max_perp_diff=3.0,
+    #    max_dist=100.0,
+    #    alpha=2.0,
+    #    min_length=2.0,
+    #    line_single=True,
+    #    line_merged=True
+    # )
 
     # This is using the segment_sam library, contains a bug.
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)

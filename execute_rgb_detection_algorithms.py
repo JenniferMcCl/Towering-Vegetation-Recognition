@@ -134,11 +134,11 @@ def main_execution():
     parser = argparse.ArgumentParser()
 
     # Path for deepforest result
-    output_path_df_pd_folder = "/home/mcclelland/application_data/more_kacheln/results/geopandas/"
+    output_path_df_pd_folder = "/home/mcclelland/application_data/deepforest_output/deepforest/"
 
     # Image paths for deepforest
-    output_path_df_pd_object = output_path_df_pd_folder + "test_tile_pd.geojson"
     output_path_df_results = "/home/mcclelland/application_data/deepforest_output/"
+    output_path_df_pd_object = output_path_df_pd_folder + "altesland1_pd.geojson"
 
     # Paths to test file
     input_path_test = output_path_df_results + "test_tiled.tif"
@@ -148,12 +148,12 @@ def main_execution():
 
     # Small cropped area
     # output_path_df_pd_object = output_path_df_pd_folder + "cropped_pd.geojson"
-    input_path = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
-    sample_img_output = output_path_df_results + "1km_537_5931_crop_sin_trees_0.2_test_2.png"
-
-    sample_tiff_output = output_path_df_results + "1km_537_5931_crop_sin_trees_0.2_test_2.tiff"
-    #output_path_polys = output_path_df_results + "1km_537_5931_crop_sin_trees_150_25_det_squ_1.0.geojson"
-    #output_path_polys_c = output_path_df_results + "1km_537_5931_crop_sin_trees_150_25_det_circ_1.0.geojson"
+    #input_path = "/home/mcclelland/application_data/crop_output/1km_537_5931_crop_sin_trees_2.las"
+    input_path = "/home/mcclelland/application_data/digi_z_lidar/altes_land/altesland1.las"
+    sample_tiff_output = output_path_df_results + "altesland1_1.0.tiff"
+    sample_tiff_output_2 = output_path_df_results + "altesland1_corr_1.0.tiff"
+    output_path_polys = output_path_df_results + "altesland1_150_15_det_squ_1.0.geojson"
+    output_path_polys_c = output_path_df_results + "altesland1_150_15_det_circ_1.0.geojson"
 
     # Paths for saskia
     # output_path_df_pd_object = output_path_df_pd_folder + "saskia1_pd.geojson"
@@ -178,25 +178,23 @@ def main_execution():
     # output_path_det = "/home/mcclelland/application_data/crop_output/" + "test_tiled_det.png"
 
     #LasToFileCreator.las_to_topview_png(input_path, sample_img_output, downscale=True, down_scale_factor=0.2)
-    LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=True, down_scale_factor=0.2)
+    #LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=False, down_scale_factor=1.0)
 
     #LasToFileCreator.compare_geotiffs(input_path_test, sample_tiff_output)
     #LasToFileCreator.prepare_geotiff_for_deepforest(sample_tiff_output, input_path_test, sample_tiff_output_2)
 
     #prepare_and_execute_df(sample_tiff_output, output_path_df_pd_object, output_path_polys, output_path_polys_c)
 
-
     # This is for looping numbered images.
-    for i in range(0,0):
-        input_path = input_path.replace("hamburg1" , "hamburg" + str(i))
-        output_path_df_pd_object = output_path_df_pd_object.replace("hamburg1" , "hamburg" + str(i))
-        sample_tiff_output = sample_tiff_output.replace("hamburg1" , "hamburg" + str(i))
-        sample_tiff_output_2 = sample_tiff_output_2.replace("hamburg1", "hamburg" + str(i))
-        output_path_polys = output_path_polys.replace("hamburg1" , "hamburg" + str(i))
-        output_path_polys_c = output_path_polys_c.replace("hamburg1" , "hamburg" + str(i))
+    for i in range(4,5):
+        input_path = input_path.replace("altesland1" , "altesland" + str(i))
+        output_path_df_pd_object = output_path_df_pd_object.replace("altesland1" , "altesland" + str(i))
+        sample_tiff_output = sample_tiff_output.replace("altesland1" , "altesland" + str(i))
+        sample_tiff_output_2 = sample_tiff_output_2.replace("altesland1", "altesland" + str(i))
+        output_path_polys = output_path_polys.replace("altesland1" , "altesland" + str(i))
+        output_path_polys_c = output_path_polys_c.replace("altesland1" , "altesland" + str(i))
 
-        LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, smooth_shadows=False,
-                                            smoothing_sigma=1.5)
+        LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=False)
 
         LasToFileCreator.match_geotiff_histogramm(sample_tiff_output, input_path_test, sample_tiff_output_2)
 

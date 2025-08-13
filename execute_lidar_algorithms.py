@@ -29,24 +29,28 @@ def main():
     path_cropped_dem_p = experim_output_folder + "1km_555_5929_crop_dem.png"
     path_cropped_dem = experim_output_folder + "1km_555_5929_crop_dem.tiff"
     path_cropped_chm = experim_output_folder + "1km_555_5929_crop_chm.tiff"
+    path_cropped_chm_p = experim_output_folder + "1km_555_5929_crop_chm.png"
+
+    path_tile = "/home/mcclelland/application_data/project_external/lidar_fuubio/saskia_renamed/saskia_area.laz"
 
     LasToFileCreator.create_normalized_las_and_dem_img(path_cropped, path_cropped_n, path_cropped_dem_p)
 
-    LasToFileCreator.create_raster_dem_from_ground(path_cropped, path_cropped_dem)
+    #LasToFileCreator.create_raster_dem_from_ground(path_cropped, path_cropped_dem)
 
     TreeDetector(
         resolution=0.5,
         min_tree_height=0.5,
-        max_tree_height=20.0).las_to_chm(path_cropped, path_cropped_chm, -32768)
+        max_tree_height=20.0).las_to_chm(path_cropped, path_cropped_chm, path_cropped_chm, -32768)
 
-    GeoTiffCreator.las_to_geotiff(path_cropped, experim_output_folder + "1km_556_5929_crop_VI_0.5.tiff",
+    GeoTiffCreator.las_to_geotiff(path_tile, experim_output_folder + "saskia_area_VI_0.2r_interp_all_classes.tiff",
         downscale = True,
-        down_scale_factor = 0.5,
+        down_scale_factor = 0.2,
         include_height = True,
+        include_class=True,
         include_vi = True,
-        interpolate = False,
-        mask_veg=False,
-        rgb_nan =-32768)
+        interpolate = True,
+        mask_veg = False,
+        rgb_nan = -32768)
 
     print("Success!")
 
