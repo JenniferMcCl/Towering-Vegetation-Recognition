@@ -220,6 +220,28 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
+        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path)
+
+        invalid = np.isnan(ground_z)
+        print(f"Invalid ground_z points: {np.sum(invalid)}")
+        ground_z[invalid] = 0
+
+        las.z = las.z - ground_z
+
+        las.write(new_las_path)
+        print(f"Saved normalized LAS file to {new_las_path}")
+
+    # Helpers for DEM and raster creation
+    @staticmethod
+    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, plot_path):
+        grid_x, grid_y, dem = LasToFileCreator.plot_and_save(x,y,z,plot_path)
+        interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
+        coords_xy = np.vstack((y_las, x_las)).T
+        ground_z = interp(coords_xy)
+        return ground_z
+
+    @staticmethod
+    def plot_and_save(x, y, z, plot_path):
         grid_x, grid_y = np.meshgrid(
             np.linspace(x.min(), x.max(), 1000),
             np.linspace(y.min(), y.max(), 1000)
@@ -235,46 +257,28 @@ class LasToFileCreator:
         plt.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower')
         plt.colorbar(label="Elevation (m)")
         plt.title("Interpolated DEM from Ground Points")
-        plt.savefig(dem_plot_path, dpi=300, bbox_inches="tight")
+        plt.savefig(plot_path, dpi=300, bbox_inches="tight")
         plt.show()
+        return grid_x, grid_y, dem
 
-        interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
-
-        coords_xy = np.vstack((las.y, las.x)).T
-        ground_z = interp(coords_xy)
-
-        invalid = np.isnan(ground_z)
-        print(f"Invalid ground_z points: {np.sum(invalid)}")
-        ground_z[invalid] = 0  # Or some fallback value like minimum ground level
-
-        las.z = las.z - ground_z
-
-        las.write(new_las_path)
-        print(f"Saved normalized LAS file to {new_las_path}")
-
-    # Helpers for DEM and raster creation
     @staticmethod
     def interpolate_nans_ground_values(arr):
-        """Fill NaNs in a 2D array using PyTorch nearest-neighbor."""
-        arr_t = torch.tensor(arr, dtype=torch.float32)
-        nan_mask = torch.isnan(arr_t)
-        if not nan_mask.any():
-            return arr  # nothing to do
+        """
+        Fills NaNs in a 2D array using 3×3 mean filter (PyTorch GPU accelerated).
+        """
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        t = torch.tensor(arr, dtype=torch.float32, device=device)
+        mask = ~torch.isnan(t)
 
-        # coords of known values
-        known_coords = torch.nonzero(~nan_mask, as_tuple=False)
-        known_vals = arr_t[~nan_mask]
+        t_filled = torch.nan_to_num(t, nan=0.0)
+        mask_f = mask.float()
 
-        # coords of NaNs
-        nan_coords = torch.nonzero(nan_mask, as_tuple=False)
+        kernel = torch.ones((1, 1, 3, 3), device=device)
+        t_sum = F.conv2d(t_filled.unsqueeze(0).unsqueeze(0), kernel, padding=1)
+        m_sum = F.conv2d(mask_f.unsqueeze(0).unsqueeze(0), kernel, padding=1)
 
-        # compute nearest neighbor distances
-        dists = torch.cdist(nan_coords.float(), known_coords.float())
-        nearest_idx = torch.argmin(dists, dim=1)
-
-        # fill NaNs
-        arr_t[nan_mask] = known_vals[nearest_idx]
-        return arr_t.numpy()
+        filled = torch.where(mask, t, t_sum / torch.clamp(m_sum, min=1))
+        return filled.squeeze().cpu().numpy()
 
     @staticmethod
     def extract_scalar_z(val):

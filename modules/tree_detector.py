@@ -3,6 +3,7 @@ import laspy
 
 import numpy as np
 import geopandas as gpd
+import pandas as pd
 
 import rasterio
 from rasterio.transform import from_origin
@@ -15,12 +16,12 @@ from skimage.segmentation import watershed
 from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
 from scipy import ndimage
+from scipy import interpolate
 
 from modules.las_to_file_creator import LasToFileCreator
 
-
 class TreeDetector:
-    def __init__(self, resolution=0.5, min_tree_height=3.0,  max_tree_height=3.0, use_class_filter=False, vegetation_classes={3,4,5}):
+    def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0, use_class_filter=False, vegetation_classes={3,4,5}, rgb_nan=-32768):
         """
         Initialize tree detector.
         - resolution: target raster resolution in meters
@@ -29,13 +30,15 @@ class TreeDetector:
         - vegetation_classes: LAS class codes for vegetation (e.g., {5} for high vegetation)
         """
         self.resolution = resolution
+        self.downscale = downscale
         self.min_tree_height = min_tree_height
         self.max_tree_height = max_tree_height
         self.use_class_filter = use_class_filter
         self.vegetation_classes = vegetation_classes
+        self.rgb_nan = rgb_nan
 
 
-    def las_to_chm(self, las_path, chm_path=None, int_nan=-32768, downscale= True):
+    def las_to_chm(self, las_path, chm_path, chm_plot_path):
         """Generate CHM from LAS file by gridding DSM - DTM and optionally save GeoTIFF"""
 
         las = laspy.read(las_path)
@@ -54,21 +57,34 @@ class TreeDetector:
             x, y, z = x[mask], y[mask], z[mask]
 
         width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x, y,
-                                                                                                           self.resolution,
-                                                                                                           downscale)
+                                                                                                           self.resolution)
 
+        df = pd.DataFrame({
+            'row': row,
+            'col': col,
+            'z': np.asarray(z).astype(float)
+        })
+
+        # Compute DSM = max z per (row, col)
+        dsm_df = df.groupby(['row', 'col'])['z'].max().reset_index()
+        # Compute DTM = min z per (row, col)
+        dtm_df = df.groupby(['row', 'col'])['z'].min().reset_index()
+
+        # Convert back to 2D arrays
         dsm = np.full((height, width), -np.inf)
-        for i in range(len(z)):
-            dsm[row[i], col[i]] = max(dsm[row[i], col[i]], z[i])
+        dsm[dsm_df['row'], dsm_df['col']] = dsm_df['z']
 
         dtm = np.full((height, width), np.inf)
-        for i in range(len(z)):
-            dtm[row[i], col[i]] = min(dtm[row[i], col[i]], z[i])
+        dtm[dtm_df['row'], dtm_df['col']] = dtm_df['z']
 
+        # Compute CHM
         chm = dsm - dtm
         invalid_mask = (chm < -150) | (chm > 150)
-        chm[invalid_mask] = int_nan
-        chm[chm < self.min_tree_height] = int_nan
+        chm[invalid_mask] = np.nan
+        chm[chm < self.min_tree_height] = np.nan
+
+        chm_filled = LasToFileCreator.interpolate_nans_ground_values(chm)
+        chm_filled[~np.isnan(chm_filled)] = self.rgb_nan
 
         with rasterio.open(
                 chm_path,
@@ -80,11 +96,13 @@ class TreeDetector:
                 dtype=chm.dtype,
                 crs="EPSG:25832",
                 transform=transform,
-                nodata=int_nan
+                nodata=self.rgb_nan
         ) as dst:
-            dst.write(chm, 1)
+            dst.write(chm_filled, 1)
 
         print(f"CHM saved to {chm_path}")
+        LasToFileCreator.plot_and_save(x, y, z, chm_plot_path)
+
         return chm, transform
 
     def get_tree_tops_max(self, chm, footprint_radius=1):
