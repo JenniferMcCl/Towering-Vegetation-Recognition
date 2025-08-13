@@ -28,6 +28,7 @@ class GeoTiffCreator:
         down_scale_factor: float = 0.5,
         include_height: bool = True,
         include_vi: bool = True,
+        include_class: bool = True,
         interpolate: bool = True,
         mask_veg:bool = False,
         rgb_nan:int=-32768
@@ -55,23 +56,30 @@ class GeoTiffCreator:
             blue = (blue / 65535.0) * 255
 
         # Step 3: Coordinate shifting & grid definition
-        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x,y,down_scale_factor, downscale)
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x, y, down_scale_factor, downscale)
 
         # Step 4: Raster initialization
         raster_r = np.full((height, width), np.nan, dtype=np.float32)
         raster_g = np.full((height, width), np.nan, dtype=np.float32)
         raster_b = np.full((height, width), np.nan, dtype=np.float32)
         raster_z = np.full((height, width), np.nan, dtype=np.float32) if include_height else None
-        raster_class = np.full((height, width), np.nan, dtype=np.int8)
+        raster_class = np.full((height, width), np.nan, dtype=np.int8) if include_class else None
+
         raster_r[row, col], raster_g[row, col], raster_b[row, col] = red, green, blue
-        raster_class[row, col] = classification
+
         if include_height:
+            z = GeoTiffCreator.extract_scalar_z_array(z)
             raster_z[row, col] = z
+
+        if include_class:
+            classification = GeoTiffCreator.extract_scalar_class_array(classification)
+            raster_class[row, col] = classification
 
         print(f"Initial rasters created ({time.time() - start:.2f}s)")
 
         veg_classes = {3, 4, 5}
 
+        invalid_mask = None
         if mask_veg:
             # Step 5: Create classification mask
             class_array = np.full((height, width), np.nan, dtype=np.float32)
@@ -87,67 +95,56 @@ class GeoTiffCreator:
             "g": green,
             "b": blue,
             "class": classification,
-            "z": [GeoTiffCreator.extract_scalar_z(val) for val in z]
+            "z": z
         })
+
         pdf = pdf.dropna(subset=["z"])
-        df_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
-        pdf_veg = pdf[pdf["class"].isin(veg_classes)]
-        pdf_nonveg = pdf[~pdf["class"].isin(veg_classes)]
+        z_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
 
-        # --- Take tallest vegetation per pixel ---
-        df_veg_max = pdf_veg.drop_duplicates(subset=["row", "col"], keep="last")
+        raster_r[z_max["row"].astype(int), z_max["col"].astype(int)] = z_max["r"]
+        raster_g[z_max["row"].astype(int), z_max["col"].astype(int)] = z_max["g"]
+        raster_b[z_max["row"].astype(int), z_max["col"].astype(int)] = z_max["b"]
 
-        # --- For pixels with no vegetation, take tallest overall ---
-        pixels_with_veg = set(zip(df_veg_max["row"], df_veg_max["col"]))
-        df_nonveg_max = (
-            pdf_nonveg[~pdf_nonveg[["row", "col"]].apply(tuple, axis=1).isin(pixels_with_veg)]
-            .drop_duplicates(subset=["row", "col"], keep="last")
-        )
-
-        # --- Combine vegetation-preferred and fallback ---
-        df_max_veg = pd.concat([df_veg_max, df_nonveg_max], ignore_index=True)
-
-        raster_r[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["r"]
-        raster_g[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["g"]
-        raster_b[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["b"]
-        raster_class[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max_veg["class"]
         if include_height:
-            raster_z[df_max["row"].astype(int), df_max["col"].astype(int)] = df_max["z"]
-        print(f"Rasters filled using max Z per pixel ({time.time() - start:.2f}s)")
+            raster_z[z_max["row"].astype(int), z_max["col"].astype(int)] = z_max["z"]
+            print(f"Rasters filled using max Z per pixel ({time.time() - start:.2f}s)")
 
-        # Step 7: Calculate vegetation indices
+        if include_class:
+            #df_max_veg = GeoTiffCreator.extract_veg_or_general_max(pdf, veg_classes)
+            #raster_class[z_max["row"].astype(int), z_max["col"].astype(int)] = df_max_veg["class"]
+            class_max = pdf.sort_values("class").drop_duplicates(subset=["row", "col"], keep="last")
+            raster_class[class_max["row"].astype(int), class_max["col"].astype(int)] = class_max["class"]
+            print(f"Max Vegetation or general class calculated ({time.time() - start:.2f}s)")
+
         vi_bands = {}
         if include_vi:
             vi_bands = GeoTiffCreator.calculate_vegetation_indices(raster_r, raster_g, raster_b)
             print(f"Vegetation indices calculated ({time.time() - start:.2f}s)")
 
-        # Step 8: Interpolate NaNs
         if interpolate:
-            raster_r = GeoTiffCreator.interpolate_nans_rgb(raster_r, np.nan)
-            raster_g = GeoTiffCreator.interpolate_nans_rgb(raster_g, np.nan)
-            raster_b = GeoTiffCreator.interpolate_nans_rgb(raster_b, np.nan)
+            raster_r = LasToFileCreator.interpolate_nans_ground_values(raster_r)
+            raster_g = LasToFileCreator.interpolate_nans_ground_values(raster_g)
+            raster_b = LasToFileCreator.interpolate_nans_ground_values(raster_b)
             if include_height:
-                raster_z = GeoTiffCreator.interpolate_nans_rgb(raster_z, np.nan)
+                raster_z = LasToFileCreator.interpolate_nans_ground_values(raster_z)
             print(f" Interpolation completed ({time.time() - start:.2f}s)")
 
-        if mask_veg:
-            # Step 9: Mask out invalid areas
+        raster_r[np.isnan(raster_r)] = rgb_nan
+        raster_g[np.isnan(raster_g)] = rgb_nan
+        raster_b[np.isnan(raster_b)] = rgb_nan
+        if include_height:
+            raster_z[np.isnan(raster_z)] = rgb_nan
+
+        if mask_veg and invalid_mask is not None:
             raster_r[invalid_mask] = rgb_nan
             raster_g[invalid_mask] = rgb_nan
             raster_b[invalid_mask] = rgb_nan
             if include_height:
                 raster_z[invalid_mask] = rgb_nan
 
-        raster_r[np.nan] = rgb_nan
-        raster_g[np.nan] = rgb_nan
-        raster_b[np.nan] = rgb_nan
-
-        if include_height:
-            raster_z[np.nan] = rgb_nan
-
         # Step 10: Write to GeoTIFF
         os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
-        band_count = 4 + int(include_height) + len(vi_bands)
+        band_count = 3 + int(include_height) + int(include_class) + len(vi_bands)
         band_dtype = rasterio.float32
 
         with rasterio.open(
@@ -175,9 +172,10 @@ class GeoTiffCreator:
                 dst.update_tags(idx, description='Height (max Z)')
                 idx += 1
 
-            dst.write(raster_class.astype(rasterio.uint8), idx)
-            dst.update_tags(idx, description='Classification')
-            idx += 1
+            if include_class:
+                dst.write(raster_class.astype(rasterio.uint8), idx)
+                dst.update_tags(idx, description='Classification')
+                idx += 1
 
             for name, band in vi_bands.items():
                 dst.write(band.astype(rasterio.float32), idx)
@@ -187,53 +185,26 @@ class GeoTiffCreator:
         print(f"GeoTIFF saved: {output_tiff_path} ({time.time() - start:.2f}s)")
 
     @staticmethod
-    def extract_scalar_z(val):
-        if isinstance(val, (np.ndarray, list, laspy.point.dims.ScaledArrayView)):
-            return float(val[0]) if len(val) > 0 else np.nan
-        return float(val)
+    def extract_scalar_z_array(z_array):
+        # z_array is a ScaledArrayView; take first element directly
+        return np.asarray(z_array).astype(float)
 
     @staticmethod
-    def interpolate_nans_rgb(arr_np, rgb_nan):
-        arr = np.copy(arr_np)
-        mask = (~np.isnan(arr))
+    def extract_scalar_class_array(class_array):
+        # class_array is a SubFieldView; take first element directly
+        return np.asarray(class_array).astype(int)
 
-        print(f"Input shape: {arr.shape}")
-        print(f"Valid data points: {np.count_nonzero(mask)} / {arr.size}")
+    @staticmethod
+    def extract_veg_or_general_max(pdf, veg_classes):
+        # Group by pixel location
+        def choose_class(group):
+            veg = group[group["class"].isin(veg_classes)]
+            if not veg.empty:
+                return veg.loc[veg["z"].idxmax()]  # tallest vegetation
+            else:
+                return group.loc[group["z"].idxmax()]  # tallest overall
 
-        if np.count_nonzero(mask) < 3:
-            print("Not enough data to interpolate. Skipping.")
-            return arr_np  # return original if too little data
-
-        # Replace invalids (NaN or 0) with NaN for interpolation
-        arr[~mask] = rgb_nan
-
-        H, W = arr.shape
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-        # Convert to tensors
-        arr_tensor = torch.tensor(arr, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(0)
-        weight_mask = torch.tensor(mask.astype(np.float32), device=device).unsqueeze(0).unsqueeze(0)
-
-        # Create interpolation grid
-        yy, xx = torch.meshgrid(
-            torch.linspace(-1, 1, H, device=device),
-            torch.linspace(-1, 1, W, device=device),
-            indexing='ij'
-        )
-        grid = torch.stack((xx, yy), dim=-1).unsqueeze(0)
-
-        # Interpolate
-        interp = F.grid_sample(arr_tensor * weight_mask, grid, mode='bilinear', padding_mode='zeros',
-                               align_corners=True)
-
-        interp_weights = F.grid_sample(weight_mask, grid, mode='bilinear', padding_mode='zeros', align_corners=True)
-
-        # Avoid division by zero
-        interp_weights[interp_weights == 0] = 1.0
-        result = (interp / interp_weights).squeeze().cpu().numpy()
-
-        print(f"Interpolation complete. Remaining NaNs: {np.isnan(result).sum()}")
-        return result
+        return pdf.groupby(["row", "col"], group_keys=False).apply(choose_class)
 
     @staticmethod
     def calculate_vegetation_indices(r, g, b):
