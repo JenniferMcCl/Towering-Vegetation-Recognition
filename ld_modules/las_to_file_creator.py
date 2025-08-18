@@ -173,7 +173,7 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def create_raster_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True, showplot=True):
+    def create_raster_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True, showplot=True, save_to_disk=True):
         """
         Creates DEM from ground points using Pandas groupby + PyTorch NaN interpolation,
         saves DEM to GeoTIFF.
@@ -215,12 +215,29 @@ class LasToFileCreator:
 
         print(f"DEM saved to {dem_path}")
 
+        memfile = io.BytesIO()
+        with rasterio.open(
+                memfile,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=1,
+                dtype=dem_filled.dtype,
+                crs="EPSG:25832",
+                transform=transform
+        ) as dst:
+            pass
+
         # --- 10. Plot DEM ---
         if showplot:
             plt.imshow(dem_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower', cmap='terrain')
             plt.colorbar(label="Elevation (m)")
             plt.title("DEM from Ground Points (Torch NaN Interpolation)")
             plt.show()
+
+        memfile.seek(0)
+        return psycopg2.Binary(memfile.read())
 
     @staticmethod
     def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path, showplot, save_to_disk=True):
@@ -534,6 +551,34 @@ class LasToFileCreator:
         print(f"✅ Adjusted image saved to {output_image_path}")
 
         return output_image_path
+
+    @staticmethod
+    def las_to_pcpatch(las_path, schema_id):
+        tmpfile = tempfile.NamedTemporaryFile(delete=False)
+        tmpfile.close()
+
+        # PDAL pipeline to WKB output
+        pipeline = [
+            {
+                "type": "readers.las",
+                "filename": las_path
+            },
+            {
+                "type": "writers.pgpointcloud",
+                "compression": "none",
+                "schema": schema_id,
+                "pcid": schema_id,
+                "output_type": "patch",
+                "filename": tmpfile.name
+            }
+        ]
+        subprocess.run(["pdal", "pipeline", "-"], input=json.dumps(pipeline), text=True)
+
+        with open(tmpfile.name, "rb") as f:
+            data = f.read()
+
+        os.remove(tmpfile.name)
+        return Binary(data)  # ready for psycopg2 insert
 
     # These are methods working on dash arrays, not tested
     @staticmethod

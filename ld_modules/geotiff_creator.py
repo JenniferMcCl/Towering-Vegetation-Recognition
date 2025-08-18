@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 
 import rasterio
+import io
+import psycopg2
 
 # For multithreaded interpolation
 import torch
@@ -31,7 +33,8 @@ class GeoTiffCreator:
         include_class: bool = True,
         interpolate: bool = True,
         mask_veg:bool = False,
-        rgb_nan:int=-32768
+        rgb_nan:int=-32768,
+        save_to_disk=True
     ):
         """
         Main method to convert a LAS file to a multi-band GeoTIFF image.
@@ -147,6 +150,7 @@ class GeoTiffCreator:
         band_count = 3 + int(include_height) + int(include_class) + len(vi_bands)
         band_dtype = rasterio.float32
 
+        # Write to path
         with rasterio.open(
             output_tiff_path,
             'w',
@@ -183,7 +187,47 @@ class GeoTiffCreator:
                 idx += 1
 
         print(f"GeoTIFF saved: {output_tiff_path} ({time.time() - start:.2f}s)")
-        return dst
+
+        # Write to memory
+        memfile = io.BytesIO()
+        with rasterio.open(
+                memfile,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=band_count,
+                dtype=band_dtype,
+                crs='EPSG:25832',
+                transform=transform,
+                nodata=rgb_nan
+        ) as dst:
+            dst.write(np.clip(raster_r, 0, 255).astype(rasterio.float32), 1)
+            dst.update_tags(1, description='Red')
+            dst.write(np.clip(raster_g, 0, 255).astype(rasterio.float32), 2)
+            dst.update_tags(2, description='Green')
+            dst.write(np.clip(raster_b, 0, 255).astype(rasterio.float32), 3)
+            dst.update_tags(3, description='Blue')
+
+            idx = 4
+            if include_height:
+                dst.write(raster_z.astype(rasterio.float32), idx)
+                dst.update_tags(idx, description='Height (max Z)')
+                idx += 1
+
+            if include_class:
+                dst.write(raster_class.astype(rasterio.uint8), idx)
+                dst.update_tags(idx, description='Classification')
+                idx += 1
+
+            for name, band in vi_bands.items():
+                dst.write(band.astype(rasterio.float32), idx)
+                dst.update_tags(idx, description=name)
+                idx += 1
+            pass
+
+        memfile.seek(0)
+        return psycopg2.Binary(memfile.read())
 
     @staticmethod
     def extract_scalar_z_array(z_array):

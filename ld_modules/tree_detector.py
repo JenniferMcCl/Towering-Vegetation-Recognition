@@ -100,10 +100,26 @@ class TreeDetector:
         ) as dst:
             dst.write(chm_filled, 1)
 
+        memfile = io.BytesIO()
+        with rasterio.open(
+                memfile,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=1,
+                dtype=chm.dtype,
+                crs="EPSG:25832",
+                transform=transform,
+                nodata=self.rgb_nan
+        ) as dst:
+            pass
+
         print(f"CHM saved to {chm_path}")
         LasToFileCreator.plot_and_save(x, y, z, chm_plot_path, showplot=showplot)
 
-        return chm, transform
+        memfile.seek(0)
+        return chm, transform, psycopg2.Binary(memfile.read())
 
     def get_tree_tops_max(self, chm, footprint_radius=1):
         """Detect local maxima as tree tops using maximum filter"""
