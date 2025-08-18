@@ -10,10 +10,10 @@
 #--------------------------------------------------------------------------------------------------------------------------------
 
 import argparse
-from modules.las_to_file_creator import LasToFileCreator
-from modules.geotiff_creator import GeoTiffCreator
-from modules.plant_cluster_detector import PlantClusterDetector
-from modules.tree_detector import TreeDetector
+from ld_modules.las_to_file_creator import LasToFileCreator
+from ld_modules.geotiff_creator import GeoTiffCreator
+from ld_modules.plant_cluster_detector import PlantClusterDetector
+from ld_modules.tree_detector import TreeDetector
 
 
 def main():
@@ -35,7 +35,7 @@ def main():
 
     #LasToFileCreator.create_normalized_las_and_dem_img(path_cropped, path_cropped_n, path_cropped_dem_p)
 
-    #LasToFileCreator.create_raster_dem_from_ground(path_cropped, path_cropped_dem)
+    LasToFileCreator.create_raster_dem_from_ground(path_cropped, path_cropped_dem)
 
     TreeDetector(
         resolution=0.2,

@@ -161,7 +161,7 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def create_raster_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True):
+    def create_raster_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True, showplot=True):
         """
         Creates DEM from ground points using Pandas groupby + PyTorch NaN interpolation,
         saves DEM to GeoTIFF.
@@ -204,13 +204,14 @@ class LasToFileCreator:
         print(f"DEM saved to {dem_path}")
 
         # --- 10. Plot DEM ---
-        plt.imshow(dem_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower', cmap='terrain')
-        plt.colorbar(label="Elevation (m)")
-        plt.title("DEM from Ground Points (Torch NaN Interpolation)")
-        plt.show()
+        if showplot:
+            plt.imshow(dem_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower', cmap='terrain')
+            plt.colorbar(label="Elevation (m)")
+            plt.title("DEM from Ground Points (Torch NaN Interpolation)")
+            plt.show()
 
     @staticmethod
-    def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path):
+    def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path, showplot=True):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -220,7 +221,7 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path)
+        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path, showplot)
 
         invalid = np.isnan(ground_z)
         print(f"Invalid ground_z points: {np.sum(invalid)}")
@@ -233,15 +234,15 @@ class LasToFileCreator:
 
     # Helpers for DEM and raster creation
     @staticmethod
-    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, plot_path):
-        grid_x, grid_y, dem = LasToFileCreator.plot_and_save(x,y,z,plot_path)
+    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, plot_path, showplot=True):
+        grid_x, grid_y, dem = LasToFileCreator.plot_and_save(x,y,z,plot_path, showplot)
         interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
         coords_xy = np.vstack((y_las, x_las)).T
         ground_z = interp(coords_xy)
         return ground_z
 
     @staticmethod
-    def plot_and_save(x, y, z, plot_path):
+    def plot_and_save(x, y, z, plot_path, showplot=True):
         grid_x, grid_y = np.meshgrid(
             np.linspace(x.min(), x.max(), 1000),
             np.linspace(y.min(), y.max(), 1000)
@@ -258,7 +259,10 @@ class LasToFileCreator:
         plt.colorbar(label="Elevation (m)")
         plt.title("Interpolated DEM from Ground Points")
         plt.savefig(plot_path, dpi=300, bbox_inches="tight")
-        plt.show()
+
+        if showplot:
+            plt.show()
+
         return grid_x, grid_y, dem
 
     @staticmethod

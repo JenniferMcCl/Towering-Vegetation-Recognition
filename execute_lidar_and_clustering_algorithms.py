@@ -17,11 +17,11 @@ import laspy
 import numpy as np
 import rasterio
 
-from modules.point_cloud_ops import PointCloudOps
-from modules.plant_cluster_detector import PlantClusterDetector
-from modules.polygon_line_creator import PolygonLineCreator
-from modules.las_to_file_creator import LasToFileCreator
-from modules.tree_detector import TreeDetector
+from ld_modules.point_cloud_ops import PointCloudOps
+from ld_modules.plant_cluster_detector import PlantClusterDetector
+from ld_modules.polygon_line_creator import PolygonLineCreator
+from ld_modules.las_to_file_creator import LasToFileCreator
+from ld_modules.tree_detector import TreeDetector
 
 
 def convert_las_to_ply(data_path, data_path_new):

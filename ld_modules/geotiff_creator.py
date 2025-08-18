@@ -11,7 +11,7 @@ import rasterio
 import torch
 import torch.nn.functional as F
 
-from modules.las_to_file_creator import LasToFileCreator
+from ld_modules.las_to_file_creator import LasToFileCreator
 
 
 class GeoTiffCreator:
@@ -183,6 +183,7 @@ class GeoTiffCreator:
                 idx += 1
 
         print(f"GeoTIFF saved: {output_tiff_path} ({time.time() - start:.2f}s)")
+        return dst
 
     @staticmethod
     def extract_scalar_z_array(z_array):

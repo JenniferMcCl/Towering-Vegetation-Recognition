@@ -17,8 +17,8 @@ import matplotlib.pyplot as plt
 import cv2
 from PIL import Image
 
-# Internal modules
-from modules.las_to_file_creator import LasToFileCreator
+# Internal ld_modules
+from ld_modules.las_to_file_creator import LasToFileCreator
 
 
 def replace_zeros_with_nan(input_tif, output_tif, nan_val=np.nan):

@@ -18,7 +18,7 @@ from skimage.morphology import remove_small_objects
 from scipy import ndimage
 from scipy import interpolate
 
-from modules.las_to_file_creator import LasToFileCreator
+from ld_modules.las_to_file_creator import LasToFileCreator
 
 class TreeDetector:
     def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0, use_class_filter=False, vegetation_classes={3,4,5}, rgb_nan=-32768):
