@@ -1,27 +1,27 @@
 import os
 import laspy
+import io
+import psycopg2
 
 import numpy as np
 import geopandas as gpd
 import pandas as pd
 
 import rasterio
-from rasterio.transform import from_origin
 from shapely.geometry import Point, Polygon
 from rasterio.features import shapes
 
-from scipy.ndimage import maximum_filter, label
+from scipy.ndimage import maximum_filter
 from skimage.morphology import disk
 from skimage.segmentation import watershed
 from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
-from scipy import ndimage
-from scipy import interpolate
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
 class TreeDetector:
-    def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0, use_class_filter=False, vegetation_classes={3,4,5}, rgb_nan=-32768):
+    def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0,
+                 use_class_filter=False, vegetation_classes={3,4,5}, rgb_nan=-32768):
         """
         Initialize tree detector.
         - resolution: target raster resolution in meters
@@ -38,7 +38,7 @@ class TreeDetector:
         self.rgb_nan = rgb_nan
 
 
-    def las_to_chm(self, las_path, chm_path, chm_plot_path):
+    def las_to_chm(self, las_path, chm_path, chm_plot_path, showplot=False, save_to_disk=True):
         """Generate CHM from LAS file by gridding DSM - DTM and optionally save GeoTIFF"""
 
         las = laspy.read(las_path)
@@ -101,7 +101,7 @@ class TreeDetector:
             dst.write(chm_filled, 1)
 
         print(f"CHM saved to {chm_path}")
-        LasToFileCreator.plot_and_save(x, y, z, chm_plot_path)
+        LasToFileCreator.plot_and_save(x, y, z, chm_plot_path, showplot=showplot)
 
         return chm, transform
 

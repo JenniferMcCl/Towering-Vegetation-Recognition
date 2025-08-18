@@ -1,5 +1,11 @@
 import os
+import io
 import laspy
+import psycopg2
+from psycopg2 import Binary
+import subprocess
+import tempfile
+import json
 
 # Imports for (georeferenced) data processing
 import numpy as np
@@ -22,7 +28,7 @@ import shapely
 
 # Imports for image processing and display
 from PIL import Image
-from skimage import io
+from skimage import io as sk_io
 from skimage.exposure import match_histograms
 from scipy.ndimage import gaussian_filter
 from scipy.interpolate import griddata
@@ -32,7 +38,7 @@ from scipy.interpolate import griddata
 from scipy.interpolate import RegularGridInterpolator, griddata
 import matplotlib.pyplot as plt
 
-from shapely.geometry import MultiPoint, mapping
+from shapely.geometry import MultiPoint, mapping, box
 import geojson
 import re
 from pathlib import Path
@@ -45,10 +51,15 @@ class LasToFileCreator:
         las = laspy.read(path_to_las)
         points_xy = np.vstack((las.x, las.y)).T
 
-        hull = MultiPoint(points_xy).convex_hull
+        points_xy = np.array(points_xy)  # Nx2 array
+
+        min_x, min_y = points_xy.min(axis=0)
+        max_x, max_y = points_xy.max(axis=0)
+
+        bbox = box(min_x, min_y, max_x, max_y)
 
         geojson_polygon = geojson.Feature(
-            geometry=mapping(hull),
+            geometry=mapping(bbox),
             properties={}
         )
 
@@ -56,6 +67,7 @@ class LasToFileCreator:
             geojson.dump(geojson_polygon, f)
 
         print(f"GeoJSON polygon saved as {path_to_geojson}")
+        return bbox
 
     @staticmethod
     def get_las_info(las_path):
@@ -211,7 +223,7 @@ class LasToFileCreator:
             plt.show()
 
     @staticmethod
-    def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path, showplot=True):
+    def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path, showplot, save_to_disk=True):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -221,7 +233,7 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path, showplot)
+        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path, showplot=showplot)
 
         invalid = np.isnan(ground_z)
         print(f"Invalid ground_z points: {np.sum(invalid)}")
@@ -234,8 +246,8 @@ class LasToFileCreator:
 
     # Helpers for DEM and raster creation
     @staticmethod
-    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, plot_path, showplot=True):
-        grid_x, grid_y, dem = LasToFileCreator.plot_and_save(x,y,z,plot_path, showplot)
+    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, plot_path, showplot):
+        grid_x, grid_y, dem = LasToFileCreator.plot_and_save(x,y,z,plot_path, showplot=showplot)
         interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
         coords_xy = np.vstack((y_las, x_las)).T
         ground_z = interp(coords_xy)
@@ -243,6 +255,11 @@ class LasToFileCreator:
 
     @staticmethod
     def plot_and_save(x, y, z, plot_path, showplot=True):
+
+        if os.path.exists(plot_path) and not showplot:
+            print(plot_path  + ":File exists. Skipping.")
+            return None, None, None
+
         grid_x, grid_y = np.meshgrid(
             np.linspace(x.min(), x.max(), 1000),
             np.linspace(y.min(), y.max(), 1000)
@@ -255,13 +272,18 @@ class LasToFileCreator:
             method='linear'
         )
 
-        plt.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower')
-        plt.colorbar(label="Elevation (m)")
-        plt.title("Interpolated DEM from Ground Points")
-        plt.savefig(plot_path, dpi=300, bbox_inches="tight")
+        fig, ax = plt.subplots()
+
+        im = ax.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
+        cbar = fig.colorbar(im, ax=ax, label="Elevation (m)")
+        ax.set_title("Interpolated DEM from Ground Points")
+        fig.savefig(plot_path, dpi=300, bbox_inches="tight")
 
         if showplot:
             plt.show()
+
+        # Always close to free memory and reset state
+        plt.close(fig)
 
         return grid_x, grid_y, dem
 
@@ -497,8 +519,8 @@ class LasToFileCreator:
         """
 
         # Load images
-        input_img = io.imread(input_image_path)
-        ref_img = io.imread(reference_image_path)
+        input_img = sk_io.imread(input_image_path)
+        ref_img = sk_io.imread(reference_image_path)
 
         # Ensure uint8
         input_img = input_img.astype(np.uint8)
