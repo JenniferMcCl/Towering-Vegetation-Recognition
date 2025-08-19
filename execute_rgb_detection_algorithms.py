@@ -7,128 +7,19 @@ import geopandas as gpd
 # Raster and Vector access
 import rasterio
 from shapely.geometry import Point
-from shapely.geometry.polygon import Polygon
 
 # ML processing
 from deepforest import main
 
 # Visualization
 import matplotlib.pyplot as plt
-import cv2
-from PIL import Image
 
 # Internal ld_modules
 from ld_modules.las_to_file_creator import LasToFileCreator
+from ld_modules.deep_forest_detector import DeepForestDetector
 
 
-def replace_zeros_with_nan(input_tif, output_tif, nan_val=np.nan):
-    """
-    Opens a GeoTIFF, sets all zero values to NaN, and saves the result as a new GeoTIFF.
 
-    Parameters:
-    input_tif (str): Path to the input GeoTIFF.
-    output_tif (str): Path to save the output GeoTIFF.
-    """
-    with rasterio.open(input_tif) as src:
-        profile = src.profile
-        data = src.read()
-
-        # Replace 0s with NaN
-        data = data.astype('float32')  # Ensure float32 to support NaN
-        data[data == 0] = nan_val
-
-        # Update profile to reflect float32 data
-        profile.update(dtype='float32', nodata=np.nan)
-
-        # Save new raster
-        with rasterio.open(output_tif, 'w', **profile) as dst:
-            dst.crs = "EPSG:25832"
-            dst.write(data)
-
-    print(f"Saved processed GeoTIFF to {output_tif}")
-
-
-def img_to_file(img, output_path):
-    # This is to save predictions as png
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    plt.imsave(output_path, img[:, :, ::-1])
-    print(f"Saved tree detected RGB image to {output_path}")
-
-def bounding_box_to_circle(xmin, ymin, xmax, ymax, transform_affine):
-    """Create a circle geometry in real-world coordinates."""
-    # Center in pixel space
-    cx_pixel = (xmin + xmax) / 2
-    cy_pixel = (ymin + ymax) / 2
-    radius_pixel = max(xmax - xmin, ymax - ymin) / 2
-
-    # Convert center point to real-world coordinates using affine
-    cx_geo, cy_geo = rasterio.transform.xy(transform_affine, cy_pixel, cx_pixel)
-
-    # Scale pixel radius to real-world units (optional, depends on CRS units)
-    pixel_size_x = transform_affine.a
-    radius_geo = radius_pixel * pixel_size_x  # assuming square pixels
-
-    # Create circle as buffered point
-    circle = Point(cx_geo, cy_geo).buffer(radius_geo)
-    return circle
-
-def save_as_det_tree_cirles(gdf, output_path, transform):
-    """Create a GeoJSON with circular geometries based on DeepForest predictions."""
-    # Replace geometry with circular representation
-    gdf["geometry"] = gdf.apply(
-        lambda row: bounding_box_to_circle(row["xmin"], row["ymin"], row["xmax"], row["ymax"], transform),
-        axis=1
-    )
-
-    # Save to GeoJSON
-    gdf.to_file(output_path, driver="GeoJSON")
-    print(f"✅ GeoJSON with {len(gdf)} circular features written to {output_path}")
-
-
-def show_as_plot(img):
-    # This is to plot the predictions
-    # predict_image returns plot in BlueGreenRed (opencv style), but matplotlib likes RedGreenBlue, switch the channel order.
-    # Many functions in deepforest will automatically perform this flip for you and give a warning.
-    plt.figure(figsize=(10, 10))  # optional: adjust size
-    plt.imshow(img[:, :, ::-1])  # switch BGR to RGB
-    plt.axis('off')  # optional: remove axis
-    plt.show()
-
-def prepare_and_execute_df(output_path_tiff, pandas_output_path, poly_output_path, poly_output_path_c,
-                           extract_dp_result=True, return_plot = False):
-
-    output_path_tiff_nan = output_path_tiff.replace(".tiff", "_nan.tiff")
-    replace_zeros_with_nan(output_path_tiff, output_path_tiff_nan)
-
-    output_path_tiff_2 = output_path_tiff.replace(".tiff", "_det.tiff")
-
-    if extract_dp_result:
-        model = main.deepforest()
-        model.load_model('weecology/deepforest-tree')
-
-        # img = model.predict_image(path=output_path_prep, return_plot=return_plot)
-        img = model.predict_tile(output_path_tiff_nan, return_plot=return_plot, patch_size=150, patch_overlap=0.15)
-
-        if not return_plot:
-            # Save output so that deepforest only has to work once
-            img.to_file(pandas_output_path, driver="GeoJSON")
-
-            # Deepforest works on image coordinates, transformation must be done to original geotiff system
-            img, transform = LasToFileCreator.predictions_to_geospatial(img, output_path_tiff_nan)
-
-    else:
-        img = gpd.read_file(pandas_output_path)
-
-    if not return_plot:
-        # Save original output in raster coordinates as squares per tree detection
-        img.to_file(poly_output_path, driver="GeoJSON")
-
-        # Save output in raster coordinates as circles per tree detection
-        save_as_det_tree_cirles(img, poly_output_path_c, transform)
-    else:
-        output_path_img = output_path_tiff_2.replace(".tiff", ".img")
-        #img_to_file(img, output_path_img)
-        show_as_plot(img)
 
 def main_execution():
     parser = argparse.ArgumentParser()
@@ -194,11 +85,10 @@ def main_execution():
         output_path_polys = output_path_polys.replace("altesland1" , "altesland" + str(i))
         output_path_polys_c = output_path_polys_c.replace("altesland1" , "altesland" + str(i))
 
-        LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=False)
-
-        LasToFileCreator.match_geotiff_histogramm(sample_tiff_output, input_path_test, sample_tiff_output_2)
-
-        prepare_and_execute_df(sample_tiff_output_2, output_path_df_pd_object, output_path_polys, output_path_polys_c)
+        DeepForestDetector.prepare_and_execute_df(input_path, output_path_df_pd_object, sample_tiff_output,
+                                                  input_path_test, sample_tiff_output_2,
+                                                  output_path_polys,
+                                                  output_path_polys_c)
 
 
 
