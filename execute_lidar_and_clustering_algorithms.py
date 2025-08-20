@@ -148,11 +148,12 @@ def main():
     output_downs_class_geoj_2 = cropped_folder + "1km_537_5930_crop_class"
     output_downs_class_geoj_3 = cropped_folder + "1km_537_5930_crop_50m_class"
 
-    output_path_cluster = experim_output_folder + "1km_538_5930_downs_crop_50-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster = experim_output_folder + "1km_538_5930_cluster_50-70-zFa-zFi_CC_N_HDBSCAN"
     output_path_cluster_2 = experim_output_folder + "altes_land_n_downs_cluster_50-70-zFa-zFi_CC_N_HDBSCAN"
     #output_path_cluster_2 = experim_output_folder + "1km_538_5930_n_downs_7-70-zFa-zFi_CC_N_HDBSCAN"
-    output_path_det_trees = experim_output_folder + "1km_538_5930_n_downs_trees_2.5_max_det.geojson"
+    output_path_det_trees = experim_output_folder + "1km_538_5930_n_downs_trees_2.0_max_det.geojson"
     output_path_det_trees_2 = experim_output_folder + "1km_537_5930_n_downs_trees_2.5_cl_3_4_5_max_det.geojson"
+    #input_path_lines = "/home/mcclelland/application_data/experim_output/1km_538_5930_cluster_50-70-zFa-zFi_CC_N_HDBSCAN_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson"
 
     # This is to create a png from las file rgb values
     #LasToFileCreator.las_to_topview_png(input_lidar_aoi_trees, input_lidar_aoi_trees.replace(".las", "") + "_d_5.png", True, 5.0)
@@ -162,13 +163,13 @@ def main():
 
     detector = TreeDetector(
         resolution=0.5,
-        min_tree_height=2.5,
+        min_tree_height=2.0,
         max_tree_height=20.0,
-        use_class_filter=False,
+        use_class_filter=True,
         vegetation_classes={3,4,5}  # LAS class 5 = high vegetation
     )
 
-    detector.create_tree_tops(input_lidar_aoi_crop_n, output_path_det_trees, False)
+    #detector.create_tree_tops(input_lidar_aoi_crop_n, output_path_det_trees, False)
 
     dbscan = False
 
@@ -212,6 +213,15 @@ def main():
     #    line_single=True,
     #    line_merged=True
     # )
+
+    PolygonLineCreator.cluster_lines_to_concave_hulls(output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
+                                                   output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3_cl_2.geojson",
+                                                    max_angle_diff_deg=10.0,
+                                                    max_perp_dist=20.0,
+                                                    max_center_dist=50.0,
+                                                    alpha_scale=1.5,
+                                                    use_centers_from_points=False
+                                                    )
 
     # This is using the segment_sam library, contains a bug.
     #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
