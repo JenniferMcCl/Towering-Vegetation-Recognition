@@ -25,6 +25,7 @@ import dask_geopandas as dgpd
 import rasterio
 from rasterio.transform import from_origin
 import shapely
+from shapely.geometry import shape
 
 # Imports for image processing and display
 from PIL import Image
@@ -68,6 +69,35 @@ class LasToFileCreator:
 
         print(f"GeoJSON polygon saved as {path_to_geojson}")
         return bbox
+
+    @staticmethod
+    def get_bbox_from_geojson(path):
+        """
+        Load a GeoJSON file (Feature or FeatureCollection)
+        and return the bounding box of the first feature.
+
+        Parameters
+        ----------
+        path : str or Path
+            Path to the GeoJSON file.
+
+        Returns
+        -------
+        tuple
+            (min_x, min_y, max_x, max_y)
+        """
+        with open(path, "r") as f:
+            data = geojson.load(f)
+
+        # Handle both Feature and FeatureCollection
+        if data["type"] == "FeatureCollection":
+            geom = shape(data["features"][0]["geometry"])
+        elif data["type"] == "Feature":
+            geom = shape(data["geometry"])
+        else:
+            raise ValueError(f"Unsupported GeoJSON type: {data['type']}")
+
+        return geom.bounds
 
     @staticmethod
     def get_las_info(las_path):
@@ -173,7 +203,7 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def create_raster_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True, showplot=True, save_to_disk=True):
+    def create_interp_r_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True, showplot=False):
         """
         Creates DEM from ground points using Pandas groupby + PyTorch NaN interpolation,
         saves DEM to GeoTIFF.
@@ -188,7 +218,7 @@ class LasToFileCreator:
         pdf = pd.DataFrame({
             "row": row,
             "col": col,
-            "z": [LasToFileCreator.extract_scalar_z(val) for val in z]
+            "z": np.asarray(z).astype(float)
         })
         pdf = pdf.dropna(subset=["z"]).copy()
         df_min = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="first")
@@ -240,7 +270,7 @@ class LasToFileCreator:
         return psycopg2.Binary(memfile.read())
 
     @staticmethod
-    def create_normalized_las_and_dem_img(old_las_path, new_las_path, dem_plot_path, showplot, save_to_disk=True):
+    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, showplot):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -291,10 +321,14 @@ class LasToFileCreator:
 
         fig, ax = plt.subplots()
 
+        title_type = "DEM" if "dem" in plot_path else "CHM"
+
         im = ax.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
         cbar = fig.colorbar(im, ax=ax, label="Elevation (m)")
-        ax.set_title("Interpolated DEM from Ground Points")
+        ax.set_title(f"Interpolated {title_type} from Ground Points")
         fig.savefig(plot_path, dpi=300, bbox_inches="tight")
+
+        print(f"{title_type} saved to {plot_path}")
 
         if showplot:
             plt.show()
@@ -322,12 +356,6 @@ class LasToFileCreator:
 
         filled = torch.where(mask, t, t_sum / torch.clamp(m_sum, min=1))
         return filled.squeeze().cpu().numpy()
-
-    @staticmethod
-    def extract_scalar_z(val):
-        if isinstance(val, (np.ndarray, list, laspy.point.dims.ScaledArrayView)):
-            return float(val[0]) if len(val) > 0 else np.nan
-        return float(val)
 
     @staticmethod
     def get_raster_and_shifted(x,y, down_scale_factor=0.5, downscale=True):

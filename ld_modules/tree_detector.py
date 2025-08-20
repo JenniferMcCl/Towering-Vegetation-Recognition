@@ -37,83 +37,80 @@ class TreeDetector:
         self.vegetation_classes = vegetation_classes
         self.rgb_nan = rgb_nan
 
-
-    def las_to_chm(self, las_path, chm_path, chm_plot_path, showplot=False, save_to_disk=True):
+    def las_to_interp_chm(self, las_path, chm_path, chm_plot_path, showplot=True):
         """Generate CHM from LAS file by gridding DSM - DTM and optionally save GeoTIFF"""
 
         las = laspy.read(las_path)
         x, y, z = las.x, las.y, las.z
         classes = las.classification
 
+        # Filter by height
         valid_mask = z <= self.max_tree_height
-        x = x[valid_mask]
-        y = y[valid_mask]
-        z = z[valid_mask]
-        classes = classes[valid_mask]
+        x, y, z, classes = x[valid_mask], y[valid_mask], z[valid_mask], classes[valid_mask]
 
-        # Optional filter
+        # Optional vegetation class filter
         if self.use_class_filter:
             mask = np.isin(classes, list(self.vegetation_classes))
             x, y, z = x[mask], y[mask], z[mask]
 
-        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x, y,
-                                                                                                           self.resolution)
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(
+            x, y, self.resolution
+        )
 
-        df = pd.DataFrame({
-            'row': row,
-            'col': col,
-            'z': np.asarray(z).astype(float)
-        })
+        df = pd.DataFrame({"row": row, "col": col, "z": np.asarray(z).astype(float)})
 
-        # Compute DSM = max z per (row, col)
-        dsm_df = df.groupby(['row', 'col'])['z'].max().reset_index()
-        # Compute DTM = min z per (row, col)
-        dtm_df = df.groupby(['row', 'col'])['z'].min().reset_index()
+        # DSM (max z per cell)
+        dsm_df = df.groupby(["row", "col"])["z"].max().reset_index()
+        dsm = np.full((height, width), np.nan, dtype=np.float32)
+        dsm[dsm_df["row"], dsm_df["col"]] = dsm_df["z"]
 
-        # Convert back to 2D arrays
-        dsm = np.full((height, width), -np.inf)
-        dsm[dsm_df['row'], dsm_df['col']] = dsm_df['z']
+        # DTM (min z per cell)
+        dtm_df = df.groupby(["row", "col"])["z"].min().reset_index()
+        dtm = np.full((height, width), np.nan, dtype=np.float32)
+        dtm[dtm_df["row"], dtm_df["col"]] = dtm_df["z"]
 
-        dtm = np.full((height, width), np.inf)
-        dtm[dtm_df['row'], dtm_df['col']] = dtm_df['z']
-
-        # Compute CHM
+        # CHM
         chm = dsm - dtm
-        invalid_mask = (chm < -150) | (chm > 150)
-        chm[invalid_mask] = np.nan
+        chm[(chm < -150) | (chm > 150)] = np.nan
         chm[chm < self.min_tree_height] = np.nan
 
+        # Interpolate NaNs if needed
         chm_filled = LasToFileCreator.interpolate_nans_ground_values(chm)
-        chm_filled[~np.isnan(chm_filled)] = self.rgb_nan
 
+        # Apply nodata value
+        chm_filled = np.where(np.isnan(chm_filled), self.rgb_nan, chm_filled).astype(np.float32)
+
+        # Save CHM raster
         with rasterio.open(
                 chm_path,
-                'w',
-                driver='GTiff',
+                "w",
+                driver="GTiff",
                 height=height,
                 width=width,
                 count=1,
-                dtype=chm.dtype,
+                dtype="float32",
                 crs="EPSG:25832",
                 transform=transform,
-                nodata=self.rgb_nan
+                nodata=self.rgb_nan,
         ) as dst:
             dst.write(chm_filled, 1)
+            dst.update_tags(1, STATISTICS_MINIMUM=np.nanmin(chm), STATISTICS_MAXIMUM=np.nanmax(chm))
 
+        # Create in-memory copy for DB insertion
         memfile = io.BytesIO()
         with rasterio.open(
                 memfile,
-                'w',
-                driver='GTiff',
+                "w",
+                driver="GTiff",
                 height=height,
                 width=width,
                 count=1,
-                dtype=chm.dtype,
+                dtype="float32",
                 crs="EPSG:25832",
                 transform=transform,
-                nodata=self.rgb_nan
+                nodata=self.rgb_nan,
         ) as dst:
-            pass
+            dst.write(chm_filled, 1)
 
         print(f"CHM saved to {chm_path}")
         LasToFileCreator.plot_and_save(x, y, z, chm_plot_path, showplot=showplot)
@@ -178,9 +175,12 @@ class TreeDetector:
 
     def create_tree_tops(self, path, output_geojson, watershed=True, int_nan=--32768):
         """Main entry point: generate CHM, detect trees, and export GeoJSON"""
+
+        path_r = path.replace(".las", ".tiff")
+        path_p = path.replace(".las", ".png")
         ext = os.path.splitext(path)[1].lower()
         if ext in ['.las', '.laz']:
-            chm, transform = self.las_to_chm(path, int_nan)
+            chm, transform, b = self.las_to_interp_chm(path, path_r, path_p, showplot=True)
         else:
             raise ValueError("Unsupported file format")
 
