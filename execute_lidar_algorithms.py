@@ -21,10 +21,11 @@ def main():
 
     lidar_folder_fuubio = "/home/mcclelland/application_data/project_external/lidar_fuubio/"
     experim_output_folder = "/home/mcclelland/application_data/project_external/results_fuubio/"
-    cropped_output = "/home/mcclelland/application_data/project_external/results_fuubio/cropped/"
+    cropped_output = "/home/mcclelland/application_data/project_external/results_fuubio/"
+
 
     path_tile = lidar_folder_fuubio + "1km_556_5929.laz"
-    path_cropped =cropped_output + "1km_555_5929_crop.laz"
+    path_cropped =cropped_output + "1km_555_5929_crop_n.laz"
     path_cropped_n = experim_output_folder + "1km_555_5929_crop_n.laz"
     path_cropped_dem_p = experim_output_folder + "1km_555_5929_crop_dem.png"
     path_cropped_dem = experim_output_folder + "1km_555_5929_crop_dem.tiff"
@@ -33,18 +34,38 @@ def main():
 
     path_tile = "/home/mcclelland/application_data/project_external/lidar_fuubio/saskia_renamed/saskia_area.laz"
 
-    #LasToFileCreator.create_normalized_las_and_dem_img(path_cropped, path_cropped_n, path_cropped_dem_p)
+    lidar_folder = "/home/mcclelland/application_data/digi_z_lidar/"
+    cropped_folder = "/home/mcclelland/application_data/crop_output/"
+    experim_output_folder = "/home/mcclelland/application_data/experim_output/"
 
-    LasToFileCreator.create_raster_dem_from_ground(path_cropped, path_cropped_dem)
+    input_lidar = lidar_folder + "1km_538_5930.las"
+    path_crop = cropped_folder + "1km_538_5930_cropped.las"
+    path_crop_2 = cropped_folder + "1km_537_5930_cropped.las"
+    path_crop_n = cropped_folder + "1km_538_5930_crop_n.las"
+    path_crop_2_n = cropped_folder + "1km_537_5930_crop_n.las"
 
-    TreeDetector(
+    path_crop_dem = experim_output_folder + "1km_538_5930_dem.tiff"
+    path_crop_chm = experim_output_folder + "1km_538_5930_chm.tiff"
+    path_crop_chm_p = experim_output_folder + "1km_538_5930_chm.png"
+    path_crop_dem_p = experim_output_folder + "1km_538_5930_dem.png"
+    path_crop_chm_max = experim_output_folder + "1km_538_5930_tree_top_max.png"
+    path_crop_chm_watershed = experim_output_folder + "1km_538_5930_tree_top_watershed.png"
+
+    #LasToFileCreator.create_norm_las_and_interp_dem_img(path_crop, path_crop_n, path_crop_dem_p, showplot=True)
+
+    #LasToFileCreator.create_interp_r_dem_from_ground(path_crop, path_crop_dem)
+
+    detector = TreeDetector(
         resolution=0.2,
         downscale=True,
         min_tree_height=0.5,
         max_tree_height=20.0,
-        rgb_nan = -32768).las_to_chm(path_cropped, path_cropped_chm, path_cropped_chm_p)
+        rgb_nan = -32768)
 
-    GeoTiffCreator.las_to_geotiff(path_tile, experim_output_folder + "saskia_area_VI_0.2r_interp_all_classes.tiff",
+    chm, transform, b = detector.las_to_interp_chm(path_crop, path_crop_chm, path_crop_chm_p)
+    detector.detect_tree_top_by_max(chm, transform, path_crop_chm_max)
+    detector.detect_tree_tops_by_watershed(chm, 2, detector.min_tree_height, path_crop_chm_watershed, transform)
+
         downscale = True,
         down_scale_factor = 0.2,
         include_height = True,
