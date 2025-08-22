@@ -18,7 +18,7 @@ import matplotlib.pyplot as plt
 from ld_modules.las_to_file_creator import LasToFileCreator
 
 
-class DeepForestDetector():
+class DeepForestDetector:
 
     def replace_zeros_with_nan(self, input_tif, output_tif, nan_val=np.nan):
         """

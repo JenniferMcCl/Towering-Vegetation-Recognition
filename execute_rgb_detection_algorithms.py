@@ -1,5 +1,6 @@
 import argparse
 import os
+import laspy
 
 import numpy as np
 import geopandas as gpd
@@ -17,8 +18,46 @@ import matplotlib.pyplot as plt
 # Internal ld_modules
 from ld_modules.las_to_file_creator import LasToFileCreator
 from ld_modules.deep_forest_detector import DeepForestDetector
+from pathlib import Path
 
+def process_lidar_folders(original_folder, output_base_folder, input_path_test):
 
+    # Merge both folders into one list of paths
+    all_files = sorted(Path(original_folder).glob("*.laz"))
+
+    for f_index in range(len(all_files)):
+        filename = all_files[f_index].stem  # without extension
+        parts = filename.split("_")
+
+        tile_id = None
+        try:
+            tile_id = parts[1] + "_" + parts[2]
+        except Exception as e:
+            print(f"Skipping file {all_files[f_index]}, unexpected name format: {e}")
+            continue
+
+        filename = all_files[f_index].stem
+        t = "deep_frst_det"
+
+        output_path_df_pd_object = output_base_folder /f"{filename}_{t}_1.0_df.pd"
+        sample_tiff_output = output_base_folder /f"{filename}_{t}_1.0_rgb.tiff"
+        sample_tiff_output_2 = output_base_folder / f"{filename}_{t}_1.0_rgb_corr.tiff"
+        output_path_polys_c = output_base_folder / f"{filename}_{t}_150_15_det_circ_1.0.geojson"
+        output_path_polys = output_base_folder / f"{filename}_{t}_150_15_det_squ_1.0.geojson"
+
+        try:
+            input_path = str(all_files[f_index])
+            LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=True, down_scale_factor=1.0)
+            LasToFileCreator.match_geotiff_histogramm(sample_tiff_output, input_path_test, sample_tiff_output_2)
+
+            detector = DeepForestDetector()
+            detector.prepare_and_execute_df(input, str(output_path_df_pd_object),
+                                                    str(sample_tiff_output_2),
+                                                      str(output_path_polys),
+                                                      str(output_path_polys_c))
+
+        except Exception as e:
+            print(f"Skipping type {filename}, processing failed: {e}")
 
 
 def main_execution():
@@ -76,19 +115,11 @@ def main_execution():
 
     #prepare_and_execute_df(sample_tiff_output, output_path_df_pd_object, output_path_polys, output_path_polys_c)
 
-    # This is for looping numbered images.
-    for i in range(4,5):
-        input_path = input_path.replace("altesland1" , "altesland" + str(i))
-        output_path_df_pd_object = output_path_df_pd_object.replace("altesland1" , "altesland" + str(i))
-        sample_tiff_output = sample_tiff_output.replace("altesland1" , "altesland" + str(i))
-        sample_tiff_output_2 = sample_tiff_output_2.replace("altesland1", "altesland" + str(i))
-        output_path_polys = output_path_polys.replace("altesland1" , "altesland" + str(i))
-        output_path_polys_c = output_path_polys_c.replace("altesland1" , "altesland" + str(i))
+    original_lidar_folder = "/data/mcclelland/digi_z_original_2/"
+    output_path_base = "/data/mcclelland/db_data_2_no_ov/deep_frst_det/"
+    process_lidar_folders(original_lidar_folder, Path(output_path_base), input_path_test)
 
-        DeepForestDetector.prepare_and_execute_df(input_path, output_path_df_pd_object, sample_tiff_output,
-                                                  input_path_test, sample_tiff_output_2,
-                                                  output_path_polys,
-                                                  output_path_polys_c)
+
 
 
 
