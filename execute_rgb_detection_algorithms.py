@@ -47,14 +47,13 @@ def process_lidar_folders(original_folder, output_base_folder, input_path_test):
 
         try:
             input_path = str(all_files[f_index])
-            LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=True, down_scale_factor=1.0)
-            LasToFileCreator.match_geotiff_histogramm(sample_tiff_output, input_path_test, sample_tiff_output_2)
+            LasToFileCreator.las_to_rgb_geotiff(input_path, str(sample_tiff_output), downscale=True, down_scale_factor=1.0)
+            LasToFileCreator.match_geotiff_histogramm(str(sample_tiff_output), input_path_test, str(sample_tiff_output_2))
 
             detector = DeepForestDetector()
-            detector.prepare_and_execute_df(input, str(output_path_df_pd_object),
-                                                    str(sample_tiff_output_2),
-                                                      str(output_path_polys),
-                                                      str(output_path_polys_c))
+            detector.prepare_and_execute_df(str(sample_tiff_output_2), str(output_path_df_pd_object),
+                                                str(output_path_polys),
+                                                str(output_path_polys_c))
 
         except Exception as e:
             print(f"Skipping type {filename}, processing failed: {e}")
