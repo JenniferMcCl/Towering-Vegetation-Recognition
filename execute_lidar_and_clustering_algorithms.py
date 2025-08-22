@@ -215,8 +215,8 @@ def main():
     # )
 
     PolygonLineCreator.cluster_lines_to_concave_hulls(output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson",
-                                                   output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3_cl_2.geojson",
-                                                    max_angle_diff_deg=10.0,
+                                                   output_path_cluster + "_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3_cl_3.geojson",
+                                                    max_angle_diff_deg=20.0,
                                                     max_perp_dist=20.0,
                                                     max_center_dist=50.0,
                                                     alpha_scale=1.5,

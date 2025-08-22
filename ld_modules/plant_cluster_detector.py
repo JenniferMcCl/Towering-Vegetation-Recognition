@@ -6,14 +6,14 @@ import random
 
 import numpy as np
 import geopandas as gpd
-from shapely.geometry import MultiPoint, mapping
+from shapely.geometry import shape, Point, LineString, mapping, MultiPoint
 from shapely import concave_hull
+from shapely.ops import unary_union
 
 # Clustering methods
 from sklearn.cluster import DBSCAN
 from sklearn.neighbors import NearestNeighbors
 import hdbscan
-
 
 class PlantClusterDetector:
     """
