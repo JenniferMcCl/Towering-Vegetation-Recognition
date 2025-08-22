@@ -15,6 +15,8 @@ from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.plant_cluster_detector import PlantClusterDetector
 from ld_modules.tree_detector import TreeDetector
 
+import rasterio
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -48,24 +50,34 @@ def main():
     path_crop_chm = experim_output_folder + "1km_538_5930_chm.tiff"
     path_crop_chm_p = experim_output_folder + "1km_538_5930_chm.png"
     path_crop_dem_p = experim_output_folder + "1km_538_5930_dem.png"
-    path_crop_chm_max = experim_output_folder + "1km_538_5930_tree_top_max.png"
-    path_crop_chm_watershed = experim_output_folder + "1km_538_5930_tree_top_watershed.png"
+    path_crop_chm_max = experim_output_folder + "1km_538_5930_tree_top_max.geojson"
+    path_crop_chm_watershed = experim_output_folder + "1km_538_5930_tree_top_watershed.geojson"
 
     #LasToFileCreator.create_norm_las_and_interp_dem_img(path_crop, path_crop_n, path_crop_dem_p, showplot=True)
 
     #LasToFileCreator.create_interp_r_dem_from_ground(path_crop, path_crop_dem)
 
+    input_lidar = "/data/mcclelland/digi_z_original_2/1km_542_5929.laz"
+    path_crop_chm = experim_output_folder + "1km_542_5929_chm.tiff"
+    path_crop_chm_p = experim_output_folder + "1km_542_5929_chm_p.png"
+    path_crop_chm_max = experim_output_folder + "1km_542_5929_tree_top_max.geojson"
+    path_crop_chm_watershed = experim_output_folder + "1km_542_5929_tree_top_watershed.geojson"
+
     detector = TreeDetector(
-        resolution=0.2,
+        resolution=0.5,
         downscale=True,
-        min_tree_height=0.5,
+        min_tree_height=2.0,
         max_tree_height=20.0,
         rgb_nan = -32768)
 
-    chm, transform, b = detector.las_to_interp_chm(path_crop, path_crop_chm, path_crop_chm_p)
-    detector.detect_tree_top_by_max(chm, transform, path_crop_chm_max)
+    #chm, transform, b = detector.las_to_interp_chm(path_crop, path_crop_chm, path_crop_chm_p)
+
+    chm, transform = detector.load_chm(path_crop_chm, nodata_value=-32768, min_tree_height=2.0)
+
+    #detector.detect_tree_top_by_max(chm, transform, path_crop_chm_max)
     detector.detect_tree_tops_by_watershed(chm, 2, detector.min_tree_height, path_crop_chm_watershed, transform)
 
+    GeoTiffCreator.las_to_geotiff(path_crop, experim_output_folder + "saskia_area_VI_0.2r_interp_all_classes.tiff",
         downscale = True,
         down_scale_factor = 0.2,
         include_height = True,

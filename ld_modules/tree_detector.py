@@ -113,10 +113,26 @@ class TreeDetector:
             dst.write(chm_filled, 1)
 
         print(f"CHM saved to {chm_path}")
-        LasToFileCreator.plot_and_save(x, y, z, chm_plot_path, showplot=showplot)
+        #LasToFileCreator.plot_and_save(x, y, z, chm_plot_path, showplot=showplot)
 
         memfile.seek(0)
         return chm, transform, psycopg2.Binary(memfile.read())
+
+    def load_chm(self, chm_path, nodata_value=None, min_tree_height=None):
+        with rasterio.open(chm_path) as src:
+            chm = src.read(1).astype(np.float32)
+            transform = src.transform
+            nodata = src.nodata if nodata_value is None else nodata_value
+
+        # Restore NaNs from nodata
+        if nodata is not None:
+            chm = np.where(chm == nodata, np.nan, chm)
+
+        # Restore height threshold (if you want the same masking)
+        if min_tree_height is not None:
+            chm[chm < min_tree_height] = np.nan
+
+        return chm, transform
 
     def get_tree_tops_max(self, chm, footprint_radius=1):
         """Detect local maxima as tree tops using maximum filter"""
@@ -150,6 +166,7 @@ class TreeDetector:
 
         gdf = gpd.GeoDataFrame({'height': heights}, geometry=polygons, crs='EPSG:25832')
         gdf.to_file(geojson_path, driver='GeoJSON')
+        print(f"Saved Watershed Treetops to: {geojson_path}")
         return gdf
 
 
@@ -171,6 +188,7 @@ class TreeDetector:
 
         gdf = gpd.GeoDataFrame({'height': heights}, geometry=geometries, crs='EPSG:25832')  # Adjust CRS if needed
         gdf.to_file(output_path, driver='GeoJSON')
+        print(f"Saved Max Treetops to: {output_path}")
         return gdf
 
     def create_tree_tops(self, path, output_geojson, watershed=True, int_nan=--32768):
