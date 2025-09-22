@@ -1,8 +1,6 @@
 import argparse
 import os
-
 import numpy as np
-import geopandas as gpd
 
 # Raster and Vector access
 import rasterio
@@ -23,10 +21,9 @@ class DeepForestDetector:
     def replace_zeros_with_nan(self, input_tif, output_tif, nan_val=np.nan):
         """
         Opens a GeoTIFF, sets all zero values to NaN, and saves the result as a new GeoTIFF.
-
-        Parameters:
-        input_tif (str): Path to the input GeoTIFF.
-        output_tif (str): Path to save the output GeoTIFF.
+            Parameters:
+            input_tif (str): Path to the input GeoTIFF.
+            output_tif (str): Path to save the output GeoTIFF.
         """
         with rasterio.open(input_tif) as src:
             profile = src.profile
@@ -47,13 +44,15 @@ class DeepForestDetector:
         print(f"Saved processed GeoTIFF to {output_tif}")
 
     def img_to_file(self, img, output_path):
-        # This is to save predictions as png
+        """Saves image to given path"""
+
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         plt.imsave(output_path, img[:, :, ::-1])
         print(f"Saved tree detected RGB image to {output_path}")
 
     def bounding_box_to_circle(self, xmin, ymin, xmax, ymax, transform_affine):
         """Create a circle geometry in real-world coordinates."""
+
         # Center in pixel space
         cx_pixel = (xmin + xmax) / 2
         cy_pixel = (ymin + ymax) / 2
@@ -72,6 +71,7 @@ class DeepForestDetector:
 
     def save_as_det_tree_cirles(self, gdf, output_path, transform):
         """Create a GeoJSON with circular geometries based on DeepForest predictions."""
+
         # Replace geometry with circular representation
         gdf["geometry"] = gdf.apply(
             lambda row: self.bounding_box_to_circle(row["xmin"], row["ymin"], row["xmax"], row["ymax"], transform),
@@ -83,56 +83,59 @@ class DeepForestDetector:
         print(f"✅ GeoJSON with {len(gdf)} circular features written to {output_path}")
 
     def show_as_plot(self, img):
-        # This is to plot the predictions
+        """Plot the predictions"""
+
         # predict_image returns plot in BlueGreenRed (opencv style), but matplotlib likes RedGreenBlue, switch the channel order.
         # Many functions in deepforest will automatically perform this flip for you and give a warning.
+
         plt.figure(figsize=(10, 10))  # optional: adjust size
         plt.imshow(img[:, :, ::-1])  # switch BGR to RGB
         plt.axis('off')  # optional: remove axis
         plt.show()
 
-    def prepare_and_execute_df(self, output_path_tiff, pandas_output_path, poly_output_path, poly_output_path_c,
-                               extract_dp_result=True, return_plot=False):
+    def prepare_and_execute_df(self, input_path_tiff, poly_output_path, poly_output_path_c,
+                                display_plot=False):
 
-        output_path_tiff_nan = output_path_tiff.replace(".tiff", "_nan.tiff")
-        self.replace_zeros_with_nan(output_path_tiff, output_path_tiff_nan)
+        """This method prepares the given data with a Nan correction before applying the deepforest algorithm.
+           There are 2 modes: 1. The model returns an img including the tree mask represented as squares, that will then be plotted.
+                              2. The model returns a geojson"""
 
-        output_path_tiff_2 = output_path_tiff.replace(".tiff", "_det.tiff")
+        output_path_tiff_nan = input_path_tiff.replace(".tiff", "_nan.tiff")
 
-        if extract_dp_result:
-            model = main.deepforest()
-            model.load_model('weecology/deepforest-tree')
+        # Deepforest works with Numpy Nan as Nan
+        self.replace_zeros_with_nan(input_path_tiff, output_path_tiff_nan)
 
-            # img = model.predict_image(path=output_path_prep, return_plot=return_plot)
-            img = model.predict_tile(output_path_tiff_nan, return_plot=return_plot, patch_size=150, patch_overlap=0.15)
+        model = main.deepforest()
+        model.load_model('weecology/deepforest-tree')
 
-            if not return_plot:
-                # Save output so that deepforest only has to work once
-                img.to_file(pandas_output_path, driver="GeoJSON")
+        # Best working parameters on DigiZ-DE LiDar RGB: 150, 0.15
+        # Img is either a plot or a Pandas Dataframe
+        img = model.predict_tile(output_path_tiff_nan, return_plot=display_plot, patch_size=150, patch_overlap=0.15)
 
-                # Deepforest works on image coordinates, transformation must be done to original geotiff system
-                img, transform = LasToFileCreator.predictions_to_geospatial(img, output_path_tiff_nan)
+        if not display_plot:
+            # Deepforest works on image coordinates, transformation must be done to original geotiff system.
+            # Warning is given that crs is not set although this is done here in "replace_zeros_with_nan" before executing "predict_tile"
+            # Ignore user warning: "crs" not provided.
+            img, transform = LasToFileCreator.predictions_to_geospatial(img, output_path_tiff_nan)
 
-        else:
-            img = gpd.read_file(pandas_output_path)
-
-        if not return_plot:
-            # Save original output in raster coordinates as squares per tree detection
+            # Save original output in raster coordinates as squares per tree detection.
             img.to_file(poly_output_path, driver="GeoJSON")
 
             # Save output in raster coordinates as circles per tree detection
             self.save_as_det_tree_cirles(img, poly_output_path_c, transform)
         else:
-            output_path_img = output_path_tiff_2.replace(".tiff", ".img")
-            # img_to_file(img, output_path_img)
             self.show_as_plot(img)
 
-    def detect_tree_tops(self, input_path, output_path_df_pd_object, sample_tiff_output, input_path_test, sample_tiff_output_2,
-                         output_path_polys,
-                         output_path_polys_c):
+    def detect_tree_tops(self, input_path, sample_tiff_output, input_path_test,
+                         sample_tiff_output_2, output_path_polys, output_path_polys_c):
 
         LasToFileCreator.las_to_rgb_geotiff(input_path, sample_tiff_output, downscale=False)
 
+        # This is to compare the image characteristics of the test file with the created raster file.
+        # These characteristics influence how DF works.
+        LasToFileCreator.compare_geotiffs(input_path_test, sample_tiff_output)
+
+        # The histogramm has the strongest influence, here the histogramm is adapted to the test file histogramm
         LasToFileCreator.match_geotiff_histogramm(sample_tiff_output, input_path_test, sample_tiff_output_2)
 
-        self.prepare_and_execute_df(sample_tiff_output_2, output_path_df_pd_object, output_path_polys, output_path_polys_c)
+        self.prepare_and_execute_df(sample_tiff_output_2, output_path_polys, output_path_polys_c)
