@@ -350,6 +350,22 @@ class LasToFileCreator:
 
         # Always close to free memory and reset state
         plt.close(fig)
+    @staticmethod
+    def krige_fill(arr):
+        # get known points
+        mask = ~np.isnan(arr)
+        x_known, y_known = np.where(mask)
+        z_known = arr[mask]
+
+        # fit ordinary kriging
+        OK = OrdinaryKriging(
+            x_known, y_known, z_known,
+            variogram_model='spherical'
+        )
+        z_interp, ss = OK.execute('grid',
+                                  np.arange(arr.shape[1]),
+                                  np.arange(arr.shape[0]))
+        return z_interp.data
 
     @staticmethod
     def interpolate_nans_ground_values(arr):

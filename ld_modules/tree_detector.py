@@ -11,6 +11,8 @@ import rasterio
 from shapely.geometry import Point, Polygon
 from rasterio.features import shapes
 
+import matplotlib.pyplot as plt
+
 from scipy.ndimage import maximum_filter
 from skimage.morphology import disk
 from skimage.segmentation import watershed
@@ -18,6 +20,7 @@ from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
 
 from ld_modules.las_to_file_creator import LasToFileCreator
+from scipy.interpolate import RegularGridInterpolator
 
 class TreeDetector:
     def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0,
@@ -153,7 +156,7 @@ class TreeDetector:
         chm[chm < self.min_tree_height] = np.nan
 
         # Interpolate NaNs if needed
-        chm_filled = LasToFileCreator.interpolate_nans_ground_values(chm)
+        chm_filled = LasToFileCreator.krige_fill(chm)
 
         # Apply nodata value
         chm_filled = np.where(np.isnan(chm_filled), self.rgb_nan, chm_filled).astype(np.float32)
@@ -174,27 +177,21 @@ class TreeDetector:
             dst.write(chm_filled, 1)
             dst.update_tags(1, STATISTICS_MINIMUM=np.nanmin(chm), STATISTICS_MAXIMUM=np.nanmax(chm))
 
-        # Create in-memory copy for DB insertion
-        memfile = io.BytesIO()
-        with rasterio.open(
-                memfile,
-                "w",
-                driver="GTiff",
-                height=height,
-                width=width,
-                count=1,
-                dtype="float32",
-                crs="EPSG:25832",
-                transform=transform,
-                nodata=self.rgb_nan,
-        ) as dst:
-            dst.write(chm_filled, 1)
+        print(f"CHM saved as Raster to {chm_path}")
 
-        print(f"CHM saved to {chm_path}")
-        #LasToFileCreator.plot_and_save(x, y, z, chm_plot_path, showplot=showplot)
+        # Plot Raster
+        fig, ax = plt.subplots()
+        im = ax.imshow(chm_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
+        cbar = fig.colorbar(im, ax=ax, label="Elevation (m)")
+        ax.set_title(f"Interpolated CHM from Ground Points")
+        fig.savefig(chm_plot_path, dpi=300, bbox_inches="tight")
 
-        memfile.seek(0)
-        return chm, transform, psycopg2.Binary(memfile.read())
+        print(f"CHM saved as plot to {chm_plot_path}")
+
+
+        # Close to free memory
+        plt.close(fig)
+        return chm, transform
 
     def load_chm(self, chm_path, nodata_value=None, min_tree_height=None):
         with rasterio.open(chm_path) as src:
@@ -276,7 +273,7 @@ class TreeDetector:
         path_p = path.replace(".las", ".png")
         ext = os.path.splitext(path)[1].lower()
         if ext in ['.las', '.laz']:
-            chm, transform, b = self.las_to_interp_chm(path, path_r, path_p, showplot=True)
+            chm, transform = self.las_to_interp_chm(path, path_r, path_p, showplot=True)
         else:
             raise ValueError("Unsupported file format")
 
