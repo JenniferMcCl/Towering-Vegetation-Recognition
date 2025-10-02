@@ -37,6 +37,84 @@ class TreeDetector:
         self.vegetation_classes = vegetation_classes
         self.rgb_nan = rgb_nan
 
+    def las_to_chm_from_normalized(self, las_path, chm_path, chm_plot_path, showplot=True):
+        """
+        Generate CHM from a normalized LAS file by gridding max height per cell.
+        Includes saving, plotting, and filtering by min/max height.
+        """
+
+        las = laspy.read(las_path)
+        x, y, z = las.x, las.y, las.z
+        classes = las.classification
+
+        # Filter unrealistic heights
+        valid_mask = (z >= 0) & (z <= self.max_tree_height)
+        x, y, z, classes = x[valid_mask], y[valid_mask], z[valid_mask], classes[valid_mask]
+
+        # Optional vegetation class filter
+        if self.use_class_filter:
+            mask = np.isin(classes, list(self.vegetation_classes))
+            x, y, z = x[mask], y[mask], z[mask]
+
+        # Grid setup
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(
+            x, y, self.resolution
+        )
+
+        df = pd.DataFrame({"row": row, "col": col, "z": np.asarray(z).astype(float)})
+
+        # CHM = maximum z (height) per cell
+        chm_df = df.groupby(["row", "col"])["z"].max().reset_index()
+        chm = np.full((height, width), np.nan, dtype=np.float32)
+        chm[chm_df["row"], chm_df["col"]] = chm_df["z"]
+
+        # Apply thresholds
+        chm[(chm < 0) | (chm > self.max_tree_height)] = np.nan
+        chm[chm < self.min_tree_height] = np.nan
+
+        # Interpolate NaNs if needed
+        chm_filled = LasToFileCreator.krige_fill(chm)
+
+        # Apply nodata
+        chm_filled = np.where(np.isnan(chm_filled), self.rgb_nan, chm_filled).astype(np.float32)
+
+        # Save CHM raster
+        with rasterio.open(
+                chm_path,
+                "w",
+                driver="GTiff",
+                height=height,
+                width=width,
+                count=1,
+                dtype="float32",
+                crs="EPSG:25832",
+                transform=transform,
+                nodata=self.rgb_nan,
+        ) as dst:
+            dst.write(chm_filled, 1)
+            dst.update_tags(
+                1,
+                STATISTICS_MINIMUM=float(np.nanmin(chm)) if np.any(~np.isnan(chm)) else 0,
+                STATISTICS_MAXIMUM=float(np.nanmax(chm)) if np.any(~np.isnan(chm)) else 0,
+            )
+
+        print(f"CHM saved as raster to {chm_path}")
+
+        # Plot Raster
+        fig, ax = plt.subplots()
+        im = ax.imshow(chm_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
+        cbar = fig.colorbar(im, ax=ax, label="Canopy Height (m)")
+        ax.set_title("CHM from Normalized LAS")
+        fig.savefig(chm_plot_path, dpi=300, bbox_inches="tight")
+
+        print(f"CHM saved as plot to {chm_plot_path}")
+
+        if showplot:
+            plt.show()
+
+        plt.close(fig)
+        return chm, transform
+
     def las_to_interp_chm(self, las_path, chm_path, chm_plot_path, showplot=True):
         """Generate CHM from LAS file by gridding DSM - DTM and optionally save GeoTIFF"""
 
