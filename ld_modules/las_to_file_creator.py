@@ -358,6 +358,24 @@ class LasToFileCreator:
         return filled.squeeze().cpu().numpy()
 
     @staticmethod
+    def linear_interp(x, y, z, grid_x, grid_y, k=3):
+        coords = torch.stack((x, y), dim=1)
+        grid_pts = torch.stack((grid_x.flatten(), grid_y.flatten()), dim=1)
+        z = np.asarray(z).astype(float)
+
+        # Pairwise distances (chunked if needed)
+        dist = torch.cdist(grid_pts, coords)
+        knn_idx = dist.topk(k, largest=False).indices  # k nearest neighbors
+
+        # Weighted average of z-values (inverse distance)
+        nearest_z = z[knn_idx]
+        nearest_d = dist.gather(1, knn_idx)
+        weights = 1.0 / (nearest_d + 1e-9)
+        weights /= weights.sum(dim=1, keepdim=True)
+
+        interp_z = (weights * nearest_z).sum(dim=1)
+        return interp_z.reshape(grid_x.shape)
+
     @staticmethod
     def get_raster_and_shifted(x, y, down_scale_factor=0.5, downscale=True):
         x_shifted = x - x.min()
