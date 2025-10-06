@@ -357,6 +357,21 @@ class LasToFileCreator:
         filled = torch.where(mask, t, t_sum / torch.clamp(m_sum, min=1))
         return filled.squeeze().cpu().numpy()
 
+
+    @staticmethod
+    def interp_chunk(i_start, i_end, grid_x, grid_y, x, y, z):
+        """Interpolate one chunk of rows of the grid."""
+
+        xi = grid_x[i_start:i_end, :]
+        yi = grid_y[i_start:i_end, :]
+        dem_chunk = griddata(
+            points=np.column_stack((x, y)),
+            values=z,
+            xi=(xi, yi),
+            method='linear'
+        )
+        return dem_chunk
+
     @staticmethod
     def linear_interp(x, y, z, grid_x, grid_y, k=3):
         coords = torch.stack((x, y), dim=1)
