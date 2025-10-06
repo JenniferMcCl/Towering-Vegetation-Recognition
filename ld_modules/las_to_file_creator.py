@@ -358,19 +358,18 @@ class LasToFileCreator:
         return filled.squeeze().cpu().numpy()
 
     @staticmethod
-    def get_raster_and_shifted(x,y, down_scale_factor=0.5, downscale=True):
-        # Shift to origin
+    @staticmethod
+    def get_raster_and_shifted(x, y, down_scale_factor=0.5, downscale=True):
         x_shifted = x - x.min()
         y_shifted = y - y.min()
-
         pixel_size = 1.0 * down_scale_factor if downscale else 1.0
 
-        # Compute grid size
-        width = int(np.ceil(x_shifted.max() / pixel_size)) + 1
-        height = int(np.ceil(y_shifted.max() / pixel_size)) + 1
-        print(f"Output image: {width} x {height} pixels")
+        # Compute width and height precisely (no +1)
+        width = int(np.floor(x_shifted.max() / pixel_size))
+        height = int(np.floor(y_shifted.max() / pixel_size))
+        print(f"Output image: {width} x {height} pixels (pixel size: {pixel_size} m)")
 
-        # Convert to pixel indices
+        # Convert coordinates to pixel indices
         col = np.floor(x_shifted / pixel_size).astype(int)
         row = height - np.floor(y_shifted / pixel_size).astype(int) - 1
 
@@ -378,7 +377,8 @@ class LasToFileCreator:
         col = np.clip(col, 0, width - 1)
         row = np.clip(row, 0, height - 1)
 
-        transform = from_origin(x.min(), y.min() + pixel_size * height, pixel_size, pixel_size)
+        # Create raster transform (top-left origin)
+        transform = from_origin(x.min(), y.max(), pixel_size, pixel_size)
 
         return width, height, col, row, x_shifted, y_shifted, transform
 
