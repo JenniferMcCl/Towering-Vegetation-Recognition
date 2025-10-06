@@ -205,49 +205,6 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def create_interp_r_dem_from_ground(old_las_path, dem_path, down_scale_factor=0.5, downscale=True, showplot=False):
-        """
-        Creates DEM from ground points using Pandas groupby + PyTorch NaN interpolation,
-        saves DEM to GeoTIFF.
-        """
-        las = laspy.read(old_las_path)
-        ground_mask = las.classification == 2  # ground points
-        x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
-
-        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x,y,down_scale_factor, downscale)
-
-        # --- 4. DataFrame aggregation ---
-        pdf = pd.DataFrame({
-            "row": row,
-            "col": col,
-            "z": np.asarray(z).astype(float)
-        })
-        pdf = pdf.dropna(subset=["z"]).copy()
-        df_min = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="first")
-
-        # Create DEM array filled with NaN (height first, then width!)
-        dem = np.full((height, width), np.nan, dtype=np.float32)
-        dem[df_min["row"].astype(int), df_min["col"].astype(int)] = df_min["z"]
-
-        # --- 6. Interpolate NaNs with Torch ---
-        dem_filled = LasToFileCreator.interpolate_nans_ground_values(dem)
-
-        with rasterio.open(
-                dem_path,
-                'w',
-                driver='GTiff',
-                height=height,
-                width=width,
-                count=1,
-                dtype=dem_filled.dtype,
-                crs="EPSG:25832",
-                transform=transform
-        ) as dst:
-            dst.write(dem_filled, 1)
-
-        print(f"DEM saved to {dem_path}")
-
-    @staticmethod
     def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, dem_plot_path_p):
         """
         Generates a normalized LAS file (ground height subtracted).
