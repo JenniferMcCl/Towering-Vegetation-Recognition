@@ -6,6 +6,7 @@ from psycopg2 import Binary
 import subprocess
 import tempfile
 import json
+import time
 
 # Imports for (georeferenced) data processing
 import numpy as np
@@ -20,6 +21,7 @@ import torch.nn.functional as F
 import dask.array as da
 import dask.dataframe as dpd
 import dask_geopandas as dgpd
+from joblib import Parallel, delayed
 
 # Imports for vector and raster access and display
 import rasterio
@@ -245,32 +247,8 @@ class LasToFileCreator:
 
         print(f"DEM saved to {dem_path}")
 
-        memfile = io.BytesIO()
-        with rasterio.open(
-                memfile,
-                'w',
-                driver='GTiff',
-                height=height,
-                width=width,
-                count=1,
-                dtype=dem_filled.dtype,
-                crs="EPSG:25832",
-                transform=transform
-        ) as dst:
-            pass
-
-        # --- 10. Plot DEM ---
-        if showplot:
-            plt.imshow(dem_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower', cmap='terrain')
-            plt.colorbar(label="Elevation (m)")
-            plt.title("DEM from Ground Points (Torch NaN Interpolation)")
-            plt.show()
-
-        memfile.seek(0)
-        return psycopg2.Binary(memfile.read())
-
     @staticmethod
-    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, showplot):
+    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, dem_plot_path_p):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -280,7 +258,7 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path, showplot=showplot)
+        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p)
 
         invalid = np.isnan(ground_z)
         print(f"Invalid ground_z points: {np.sum(invalid)}")
@@ -293,50 +271,85 @@ class LasToFileCreator:
 
     # Helpers for DEM and raster creation
     @staticmethod
-    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, plot_path, showplot):
-        grid_x, grid_y, dem = LasToFileCreator.plot_and_save(x,y,z,plot_path, showplot=showplot)
-        interp = RegularGridInterpolator((grid_y[:, 0], grid_x[0, :]), dem)
-        coords_xy = np.vstack((y_las, x_las)).T
+    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path):
+
+        start = time.time()
+
+        ny, nx = 1000, 1000  # adjust if you want
+        x_lin = np.linspace(x.min(), x.max(), nx)
+        y_lin = np.linspace(y.min(), y.max(), ny)
+        grid_x, grid_y = np.meshgrid(x_lin, y_lin)
+
+        n_jobs = -1
+        n_chunks = 8
+        rows = np.linspace(0, grid_x.shape[0], n_chunks + 1, dtype=int)
+
+        # Parallel interpolation
+        results = Parallel(n_jobs=n_jobs, prefer="threads")(
+            delayed(LasToFileCreator.interp_chunk)(rows[i], rows[i + 1], grid_x, grid_y, x, y, z)
+            for i in range(n_chunks)
+        )
+
+        # Stack results back into full DEM
+        dem_parallel = np.vstack(results)
+
+        #dem = LasToFileCreator.linear_interp(x, y, z, grid_x, grid_y)
+
+        end = time.time()
+        print(f"Time taken: {end - start:.2f} seconds")
+
+        dem_scaled_cm = dem_parallel * 0.01
+        dem_scaled_m = dem_parallel * 0.001
+
+        LasToFileCreator.save_as_raster(dem_scaled_m, x, y, dem_raster_path)
+        LasToFileCreator.save_as_plot(dem_scaled_cm, x, y, dem_plot_path)
+
+        if y_lin[0] > y_lin[-1]:
+            y_lin = y_lin[::-1]
+            dem_parallel = dem_parallel[::-1, :]
+
+        interp = RegularGridInterpolator((y_lin, x_lin), dem_parallel,
+                                         bounds_error=False, fill_value=np.nan)
+
+        coords_xy = np.vstack((y_las, x_las)).T  # (y, x)
         ground_z = interp(coords_xy)
         return ground_z
 
     @staticmethod
-    def plot_and_save(x, y, z, plot_path, showplot=True):
+    def save_as_raster(dem_scaled_m, x, y, dem_raster_path):
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(x, y, 0.2,
+                                                                                                           True)
 
-        if os.path.exists(plot_path) and not showplot:
-            print(plot_path  + ":File exists. Skipping.")
-            return None, None, None
+        with rasterio.open(
+                dem_raster_path,
+                'w',
+                driver='GTiff',
+                height=height,
+                width=width,
+                count=1,
+                dtype=dem_scaled_m.dtype,
+                crs="EPSG:25832",
+                transform=transform
+        ) as dst:
+            dst.write(dem_scaled_m, 1)
 
-        grid_x, grid_y = np.meshgrid(
-            np.linspace(x.min(), x.max(), 1000),
-            np.linspace(y.min(), y.max(), 1000)
-        )
+        print(f"DEM saved to {dem_raster_path}")
 
-        dem = griddata(
-            points=np.column_stack((x, y)),
-            values=z,
-            xi=(grid_x, grid_y),
-            method='linear'
-        )
-
+    @staticmethod
+    def save_as_plot(dem_scaled_cm, x, y, dem_plot_path):
         fig, ax = plt.subplots()
 
-        title_type = "DEM" if "dem" in plot_path else "CHM"
+        title_type = "DEM"
 
-        im = ax.imshow(dem, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
-        cbar = fig.colorbar(im, ax=ax, label="Elevation (m)")
+        im = ax.imshow(dem_scaled_cm, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
+        cbar = fig.colorbar(im, ax=ax, label="Elevation (cm)")
         ax.set_title(f"Interpolated {title_type} from Ground Points")
-        fig.savefig(plot_path, dpi=300, bbox_inches="tight")
+        fig.savefig(dem_plot_path, dpi=300, bbox_inches="tight")
 
-        print(f"{title_type} saved to {plot_path}")
-
-        if showplot:
-            plt.show()
+        print(f"{title_type} saved to {dem_plot_path}")
 
         # Always close to free memory and reset state
         plt.close(fig)
-
-        return grid_x, grid_y, dem
 
     @staticmethod
     def interpolate_nans_ground_values(arr):
