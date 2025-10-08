@@ -1,21 +1,35 @@
-import os
-import io
-import laspy
-import psycopg2
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        las_to_file_creator
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
+
 from psycopg2 import Binary
 import subprocess
 import tempfile
 import json
 import time
+import re
+import os
+from pathlib import Path
 
 # Imports for (georeferenced) data processing
+from shapely.geometry import mapping, box
 import numpy as np
 import pandas as pd
 import geopandas as gpd
+import geojson
+import laspy
 
-# For multithreaded interpolation
+# For interpolation
 import torch
 import torch.nn.functional as F
+from scipy.interpolate import RegularGridInterpolator, griddata
 
 # For Multithread computation
 import dask.array as da
@@ -30,21 +44,15 @@ import shapely
 from shapely.geometry import shape
 
 # Imports for image processing and display
-from PIL import Image
 from skimage import io as sk_io
 from skimage.exposure import match_histograms
-from scipy.ndimage import gaussian_filter
-from scipy.interpolate import griddata
 
 # For visualization
-# For interpolation of ground points
-from scipy.interpolate import RegularGridInterpolator, griddata
+import open3d as o3d
+from PIL import Image, ImageEnhance
 import matplotlib.pyplot as plt
 
-from shapely.geometry import MultiPoint, mapping, box
-import geojson
-import re
-from pathlib import Path
+
 
 class LasToFileCreator:
 
@@ -215,62 +223,95 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        ground_z = LasToFileCreator.create_interp_dem_and_save_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p)
+        ground_z, raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p, "nearest", True)
 
         invalid = np.isnan(ground_z)
         print(f"Invalid ground_z points: {np.sum(invalid)}")
         ground_z[invalid] = 0
 
+        print(f"DEM min/max: {ground_z.min()}, {ground_z.max()}")
+
+        print(f"Original z min/max: {las.z.min()}, {las.z.max()}")
+
         las.z = las.z - ground_z
+        print(f"Normalized DEM z min/max: {las.z.min()}, {las.z.max()}")
 
         las.write(new_las_path)
         print(f"Saved normalized LAS file to {new_las_path}")
 
     # Helpers for DEM and raster creation
     @staticmethod
-    def create_interp_dem_and_save_plot(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path):
+    def create_interp_las_save_raster_and_plot(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path, i_type="linear", interp_las= False):
 
         start = time.time()
+        print(f"Number of ground points: {len(x)}")
 
-        ny, nx = 1000, 1000  # adjust if you want
+        pdf = pd.DataFrame({
+            "x": np.asarray(x).astype(float),  # your LiDAR point coordinates
+            "y": np.asarray(y).astype(float),
+            "z": np.asarray(z).astype(float)
+        })
+
+        pdf = pdf.dropna(subset=["z"])
+
+        # Define your grid resolution
+        res = 0.2  # meters per pixel, for example
+
+        # Compute integer row/col indices
+        pdf["col"] = ((pdf["x"] - pdf["x"].min()) / res).astype(int)
+        pdf["row"] = ((pdf["y"].max() - pdf["y"]) / res).astype(int)  # invert y for image convention
+
+        # Keep only the highest z per pixel
+        z_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
+
+        # Convert back to x, y, z arrays
+        x_unique = pdf["x"].min() + z_max["col"].values * res
+        y_unique = pdf["y"].max() - z_max["row"].values * res
+        z_unique = z_max["z"].values
+
+        print(f"Reduced to {len(z_unique)} pixels with max z per cell")
+
+        # Create interpolation grid
+        ny, nx = 5000, 5000  # adjust if you want
         x_lin = np.linspace(x.min(), x.max(), nx)
         y_lin = np.linspace(y.min(), y.max(), ny)
         grid_x, grid_y = np.meshgrid(x_lin, y_lin)
 
-        n_jobs = -1
+        # Interpolate missing pixels (in chunks)
+        n_jobs = 24
         n_chunks = 8
         rows = np.linspace(0, grid_x.shape[0], n_chunks + 1, dtype=int)
+        print(f"Interpolation will be done in {n_chunks} chunks with row indices: {rows}")
 
-        # Parallel interpolation
         results = Parallel(n_jobs=n_jobs, prefer="threads")(
-            delayed(LasToFileCreator.interp_chunk)(rows[i], rows[i + 1], grid_x, grid_y, x, y, z)
+            delayed(LasToFileCreator.interp_chunk)(
+                rows[i], rows[i + 1], grid_x, grid_y, x_unique, y_unique, z_unique, i_type
+            )
             for i in range(n_chunks)
         )
 
         # Stack results back into full DEM
         dem_parallel = np.vstack(results)
 
-        #dem = LasToFileCreator.linear_interp(x, y, z, grid_x, grid_y)
-
         end = time.time()
-        print(f"Time taken: {end - start:.2f} seconds")
+        print(f"Time taken for interpolation: {end - start:.2f} seconds")
 
-        dem_scaled_cm = dem_parallel * 0.01
-        dem_scaled_m = dem_parallel * 0.001
+        print(f"Saving DEM raster to {dem_raster_path}")
+        dem_raster = dem_parallel[::-1, :]
+        LasToFileCreator.save_as_raster(dem_raster, x, y, dem_raster_path)
+        print(f"Saving DEM plot to {dem_plot_path}")
+        LasToFileCreator.save_as_plot(dem_parallel, x, y, dem_plot_path)
 
-        LasToFileCreator.save_as_raster(dem_scaled_m, x, y, dem_raster_path)
-        LasToFileCreator.save_as_plot(dem_scaled_cm, x, y, dem_plot_path)
+        if interp_las:
+            interp = RegularGridInterpolator((y_lin, x_lin), dem_parallel,
+                                             bounds_error=False, fill_value=np.nan)
 
-        if y_lin[0] > y_lin[-1]:
-            y_lin = y_lin[::-1]
-            dem_parallel = dem_parallel[::-1, :]
-
-        interp = RegularGridInterpolator((y_lin, x_lin), dem_parallel,
-                                         bounds_error=False, fill_value=np.nan)
-
-        coords_xy = np.vstack((y_las, x_las)).T  # (y, x)
-        ground_z = interp(coords_xy)
-        return ground_z
+            coords_xy = np.vstack((y_las, x_las)).T
+            ground_z = interp(coords_xy)
+            print(f"Ground_z stats: min={np.nanmin(ground_z)}, max={np.nanmax(ground_z)}, nans={np.sum(np.isnan(ground_z))}")
+            return ground_z, dem_raster
+        else:
+            return None, dem_raster
 
     @staticmethod
     def save_as_raster(dem_scaled_m, x, y, dem_raster_path):
@@ -286,43 +327,26 @@ class LasToFileCreator:
                 count=1,
                 dtype=dem_scaled_m.dtype,
                 crs="EPSG:25832",
-                transform=transform
+                transform=transform,
+                nodata_value=-32768
         ) as dst:
             dst.write(dem_scaled_m, 1)
 
-        print(f"DEM saved to {dem_raster_path}")
+        print(f"Raster saved to {dem_raster_path}")
 
     @staticmethod
     def save_as_plot(dem_scaled_cm, x, y, dem_plot_path):
         fig, ax = plt.subplots()
 
-        title_type = "DEM"
-
         im = ax.imshow(dem_scaled_cm, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
-        cbar = fig.colorbar(im, ax=ax, label="Elevation (cm)")
-        ax.set_title(f"Interpolated {title_type} from Ground Points")
+        cbar = fig.colorbar(im, ax=ax, label="Elevation (m)")
+        ax.set_title(f"Interpolated Raster from Ground Points")
         fig.savefig(dem_plot_path, dpi=300, bbox_inches="tight")
 
-        print(f"{title_type} saved to {dem_plot_path}")
+        print(f"Plot saved to {dem_plot_path}")
 
         # Always close to free memory and reset state
         plt.close(fig)
-    @staticmethod
-    def krige_fill(arr):
-        # get known points
-        mask = ~np.isnan(arr)
-        x_known, y_known = np.where(mask)
-        z_known = arr[mask]
-
-        # fit ordinary kriging
-        OK = OrdinaryKriging(
-            x_known, y_known, z_known,
-            variogram_model='spherical'
-        )
-        z_interp, ss = OK.execute('grid',
-                                  np.arange(arr.shape[1]),
-                                  np.arange(arr.shape[0]))
-        return z_interp.data
 
     @staticmethod
     def interpolate_nans_ground_values(arr):
@@ -343,9 +367,8 @@ class LasToFileCreator:
         filled = torch.where(mask, t, t_sum / torch.clamp(m_sum, min=1))
         return filled.squeeze().cpu().numpy()
 
-
     @staticmethod
-    def interp_chunk(i_start, i_end, grid_x, grid_y, x, y, z):
+    def interp_chunk(i_start, i_end, grid_x, grid_y, x, y, z, i_type="linear"):
         """Interpolate one chunk of rows of the grid."""
 
         xi = grid_x[i_start:i_end, :]
@@ -354,28 +377,9 @@ class LasToFileCreator:
             points=np.column_stack((x, y)),
             values=z,
             xi=(xi, yi),
-            method='linear'
+            method=i_type
         )
         return dem_chunk
-
-    @staticmethod
-    def linear_interp(x, y, z, grid_x, grid_y, k=3):
-        coords = torch.stack((x, y), dim=1)
-        grid_pts = torch.stack((grid_x.flatten(), grid_y.flatten()), dim=1)
-        z = np.asarray(z).astype(float)
-
-        # Pairwise distances (chunked if needed)
-        dist = torch.cdist(grid_pts, coords)
-        knn_idx = dist.topk(k, largest=False).indices  # k nearest neighbors
-
-        # Weighted average of z-values (inverse distance)
-        nearest_z = z[knn_idx]
-        nearest_d = dist.gather(1, knn_idx)
-        weights = 1.0 / (nearest_d + 1e-9)
-        weights /= weights.sum(dim=1, keepdim=True)
-
-        interp_z = (weights * nearest_z).sum(dim=1)
-        return interp_z.reshape(grid_x.shape)
 
     @staticmethod
     def get_raster_and_shifted(x, y, down_scale_factor=0.5, downscale=True):
@@ -383,9 +387,9 @@ class LasToFileCreator:
         y_shifted = y - y.min()
         pixel_size = 1.0 * down_scale_factor if downscale else 1.0
 
-        # Compute width and height precisely (no +1)
-        width = int(np.floor(x_shifted.max() / pixel_size))
-        height = int(np.floor(y_shifted.max() / pixel_size))
+        width = int(np.ceil(x_shifted.max() / pixel_size))
+        height = int(np.ceil(y_shifted.max() / pixel_size))
+
         print(f"Output image: {width} x {height} pixels (pixel size: {pixel_size} m)")
 
         # Convert coordinates to pixel indices
@@ -626,6 +630,93 @@ class LasToFileCreator:
 
         os.remove(tmpfile.name)
         return Binary(data)  # ready for psycopg2 insert
+
+    # This is to render pointclouds with open3d
+    @staticmethod
+    def render_pointcloud(input_path, output_path):
+
+        """Return inline HTML or display rendered laz or las file as plot for PC from given path.
+        Inline HTML Link must be pasted in new browser tab to load PC image.
+        Rendering takes a while since PC are very high resolution."""
+
+        # Load point cloud
+        pcd = o3d.geometry.PointCloud()  # or .las converted to ply
+        las = laspy.read(input_path)
+
+        points = np.vstack((las.x, las.y, las.z)).T
+
+        # Color logic (same as yours)
+        if hasattr(las, 'red') and hasattr(las, 'green') and hasattr(las, 'blue'):
+            colors_raw = np.vstack((las.red, las.green, las.blue)).T.astype(np.float32)
+            max_val = np.max(colors_raw)
+            divisor = 65535.0 if max_val > 255 else 255.0
+            colors_scaled = np.clip(colors_raw / divisor, 0.0, 1.0)
+        else:
+            print("LAS file contains no RGB information. Assigning default gray.")
+            colors_scaled = np.ones_like(points) * 0.5
+
+        pcd.points = o3d.utility.Vector3dVector(points)
+        pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
+        img = LasToFileCreator.render_pointcloud_to_image(pcd)
+
+        # Convert to NumPy and plot using matplotlib
+        np_img = np.asarray(img)
+        fig, ax = plt.subplots()
+        ax.axis('off')
+        ax.imshow(np_img)
+        plt.savefig(output_path, format='png', bbox_inches='tight', pad_inches=0)
+        plt.close(fig)
+
+
+    # ---------------------------------------------------------------------
+    @staticmethod
+    def render_pointcloud_to_image(pcd, width=1920, height=1080, background=[0, 0, 0, 1], factor=0.5):
+
+        # Create renderer
+        renderer = o3d.visualization.rendering.OffscreenRenderer(width, height)
+
+        # Scene & Material
+        scene = renderer.scene
+        scene.set_background(np.array(background, dtype=np.float32))
+        mat = o3d.visualization.rendering.MaterialRecord()
+        mat.shader = "defaultUnlit"
+
+        # Add point cloud
+        scene.add_geometry("pcd", pcd, mat)
+
+        # Get bounding box and center
+        bbox = pcd.get_axis_aligned_bounding_box()
+        center = bbox.get_center()
+        center[1] += 100.0
+
+        extent = bbox.get_extent()
+
+        # Compute distance to "zoom"
+        distance = max(extent) * factor
+        angle_rad = np.deg2rad(-45)
+        lookat = np.array(center, dtype=np.float32)
+        eye = lookat + np.array([
+            0,  # X
+            distance * np.sin(angle_rad),  # Y
+            distance * np.cos(angle_rad)  # Z
+        ])
+        up = np.array([0, -1, 0], dtype=np.float32)
+
+        # Setup camera
+        renderer.setup_camera(60.0, lookat, eye, up)
+
+        # Render and return as image
+        img = renderer.render_to_image()
+        img_np = np.asarray(img)
+        img_pil = Image.fromarray(img_np)
+
+        lut = [int((i / 255.0) ** (1 / 1.0) * 255) for i in range(256)]
+        img_gam = img_pil.point(lut * 3)
+
+        enhancer = ImageEnhance.Contrast(img_gam)
+
+        img_enhanced = enhancer.enhance(1.0)
+        return img_enhanced.rotate(180)
 
     # These are methods working on dash arrays, not tested
     @staticmethod

@@ -1,3 +1,14 @@
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        geotiff_creator
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
+
 import os
 import time
 import laspy
@@ -9,12 +20,7 @@ import rasterio
 import io
 import psycopg2
 
-# For multithreaded interpolation
-import torch
-import torch.nn.functional as F
-
 from ld_modules.las_to_file_creator import LasToFileCreator
-
 
 class GeoTiffCreator:
     """

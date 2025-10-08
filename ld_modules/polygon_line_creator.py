@@ -1,10 +1,23 @@
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        polygon_line_creator
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
+
+import json
+
+import math
 import numpy as np
 import geopandas as gpd
-import math
+
 from shapely.geometry import LineString, Point, MultiPoint
 from shapely.ops import unary_union
 
-import json
 from sklearn.decomposition import PCA
 
 try:
@@ -61,10 +74,10 @@ class PolygonLineCreator:
         if line_single:
             line_features, point_features = [], []
             for line_id in range(len(centers)):
-                line_f, point_f = PolygonLineCreator.get_single_lines(line_id, lengths, centers, directions)
+                line_f, point_f = PolygonLineCreator._get_single_lines(line_id, lengths, centers, directions)
                 line_features.append(line_f)
                 point_features.append(point_f)
-            PolygonLineCreator.create_json_from_features(line_features, point_features, output_path)
+            PolygonLineCreator._create_json_from_features(line_features, point_features, output_path)
 
         if line_merged:
             line_features, point_features = [], []
@@ -77,12 +90,12 @@ class PolygonLineCreator:
             for line_id in unique_labels:
                 if line_id == -1:
                     continue
-                line_f, point_f = PolygonLineCreator.get_merged_lines(line_id, labels, lengths, centers, directions)
+                line_f, point_f = PolygonLineCreator._get_merged_lines(line_id, labels, lengths, centers, directions)
                 if line_f is not None:
                     line_features.append(line_f)
                     point_features.append(point_f)
 
-            PolygonLineCreator.create_json_from_features(line_features, point_features, output_path_m)
+            PolygonLineCreator._create_json_from_features(line_features, point_features, output_path_m)
 
     @staticmethod
     def get_elongated_polygons(geojson_path, alpha, min_length):
@@ -128,58 +141,6 @@ class PolygonLineCreator:
             lengths.append(length_major_axis)
 
         return polys, np.array(centers), np.array(directions), np.array(lengths)
-
-    @staticmethod
-    def _concave_hull_from_lines(lines, alpha_scale=1.5):
-        """
-        Build a concave hull around all line endpoints (and optionally densified points).
-        Falls back to convex hull if alphashape is unavailable or geometry is too small.
-        """
-        # Collect endpoints of all lines
-
-        if len(lines) > 1 and len(lines) < 4:
-            return None
-
-        pts = []
-        lengths = []
-        for line in lines:
-            coords = list(line.coords)
-            if len(coords) >= 2:
-                pts.append(Point(coords[0]))
-                pts.append(Point(coords[-1]))
-                lengths.append(line.length)
-            elif len(coords) == 1:
-                pts.append(Point(coords[0]))
-        if not pts:
-            return None
-
-        mp = MultiPoint(pts)
-        if len(pts) < 4 or not _HAS_ALPHASHAPE:
-            hull = mp.convex_hull
-            return hull if hull.is_valid else None
-
-        # Choose alpha from typical spacing/length
-        median_len = np.median(lengths) if lengths else 1.0
-        alpha = max(1e-6, median_len / max(1.0, alpha_scale))
-        try:
-            ahull = alphashape.alphashape(mp, alpha)
-            geom = ahull if ahull and not ahull.is_empty else mp.convex_hull
-            return geom if geom.is_valid else geom.buffer(0)
-        except Exception:
-            return mp.convex_hull
-
-    @staticmethod
-    def _line_center_and_direction(line: LineString):
-        # center = midpoint along length; direction = end - start (normalized later)
-        coords = np.asarray(line.coords)
-        if len(coords) < 2:
-            p = coords[0]
-            return np.asarray(p, dtype=float), np.array([1.0, 0.0])
-        p0 = coords[0]
-        p1 = coords[-1]
-        center = 0.5 * (np.asarray(p0) + np.asarray(p1))
-        direction = np.asarray(p1) - np.asarray(p0)
-        return center, direction
 
     @staticmethod
     def cluster_lines_to_concave_hulls(
@@ -326,6 +287,7 @@ class PolygonLineCreator:
         out_gdf.to_file(output_geojson_path, driver="GeoJSON")
         print(f"Wrote {len(out_gdf)} cluster polygons to {output_geojson_path}")
         return out_gdf
+
     @staticmethod
     def group_lines_by_angle_and_perpendicular_distance(centers, directions,
                                                         max_angle_diff=5.0,
@@ -381,8 +343,61 @@ class PolygonLineCreator:
 
         return labels
 
+    # Private Helper methods
     @staticmethod
-    def get_single_lines(line_id, lengths, centers, directions):
+    def _concave_hull_from_lines(lines, alpha_scale=1.5):
+        """
+        Build a concave hull around all line endpoints (and optionally densified points).
+        Falls back to convex hull if alphashape is unavailable or geometry is too small.
+        """
+        # Collect endpoints of all lines
+
+        if len(lines) > 1 and len(lines) < 4:
+            return None
+
+        pts = []
+        lengths = []
+        for line in lines:
+            coords = list(line.coords)
+            if len(coords) >= 2:
+                pts.append(Point(coords[0]))
+                pts.append(Point(coords[-1]))
+                lengths.append(line.length)
+            elif len(coords) == 1:
+                pts.append(Point(coords[0]))
+        if not pts:
+            return None
+
+        mp = MultiPoint(pts)
+        if len(pts) < 4 or not _HAS_ALPHASHAPE:
+            hull = mp.convex_hull
+            return hull if hull.is_valid else None
+
+        # Choose alpha from typical spacing/length
+        median_len = np.median(lengths) if lengths else 1.0
+        alpha = max(1e-6, median_len / max(1.0, alpha_scale))
+        try:
+            ahull = alphashape.alphashape(mp, alpha)
+            geom = ahull if ahull and not ahull.is_empty else mp.convex_hull
+            return geom if geom.is_valid else geom.buffer(0)
+        except Exception:
+            return mp.convex_hull
+
+    @staticmethod
+    def _line_center_and_direction(line: LineString):
+        # center = midpoint along length; direction = end - start (normalized later)
+        coords = np.asarray(line.coords)
+        if len(coords) < 2:
+            p = coords[0]
+            return np.asarray(p, dtype=float), np.array([1.0, 0.0])
+        p0 = coords[0]
+        p1 = coords[-1]
+        center = 0.5 * (np.asarray(p0) + np.asarray(p1))
+        direction = np.asarray(p1) - np.asarray(p0)
+        return center, direction
+
+    @staticmethod
+    def _get_single_lines(line_id, lengths, centers, directions):
         """
         Generates a LineString and center point feature from a single polygon.
         """
@@ -400,7 +415,7 @@ class PolygonLineCreator:
                PolygonLineCreator._geojson_feature(point_geom, "center_point", line_id)
 
     @staticmethod
-    def get_merged_lines(line_id, labels, lengths, centers, directions):
+    def _get_merged_lines(line_id, labels, lengths, centers, directions):
         """
         Merges all lines belonging to the same group into a single longer LineString.
         """
@@ -438,7 +453,7 @@ class PolygonLineCreator:
         return line_feature, point_feature
 
     @staticmethod
-    def create_json_from_features(line_features, point_features, output_path):
+    def _create_json_from_features(line_features, point_features, output_path):
         """
         Saves GeoJSON FeatureCollection to disk.
         """

@@ -10,102 +10,12 @@
 #--------------------------------------------------------------------------------------------------------------------------------
 
 import argparse
-from segment_lidar import samlidar, view
-import datetime
-import open3d as o3d
-import laspy
-import numpy as np
-import rasterio
 
-from ld_modules.point_cloud_ops import PointCloudOps
 from ld_modules.plant_cluster_detector import PlantClusterDetector
 from ld_modules.polygon_line_creator import PolygonLineCreator
-from ld_modules.las_to_file_creator import LasToFileCreator
 from ld_modules.tree_detector import TreeDetector
+from ld_modules.point_cloud_ops import PointCloudOps
 
-
-def convert_las_to_ply(data_path, data_path_new):
-
-    # TODO: Check if this works
-    # Load LAS file
-    las = laspy.read(data_path)
-
-    # Extract XYZ (and RGB if available)
-    xyz = np.vstack((las.x, las.y, las.z)).transpose()
-
-    # Create Open3D point cloud
-    pcd = o3d.geometry.PointCloud()
-    pcd.points = o3d.utility.Vector3dVector(xyz)
-
-    # Add RGB if present
-    if hasattr(las, 'red'):
-        rgb = np.vstack((las.red, las.green, las.blue)).transpose()
-        # Normalize from 0–65535 to 0–1
-        rgb = rgb / 65535.0
-        pcd.colors = o3d.utility.Vector3dVector(rgb)
-
-    # Save to PLY
-    o3d.io.write_point_cloud(data_path_new, pcd)
-
-def convert_ply_to_las(data_path,data_path_new):
-
-    # TODO: Check if this works
-    # Read PLY
-    pcd = o3d.io.read_point_cloud(data_path)
-    xyz = np.asarray(pcd.points)
-    rgb = np.asarray(pcd.colors)  # Normalized [0, 1]
-
-    # Create LAS header
-    header = laspy.LasHeader(point_format=3, version="1.2")  # Format 3 includes RGB
-
-    # Define scale/offset for georeferencing (set to your original)
-    header.offsets = np.min(xyz, axis=0)
-    header.scales = np.array([0.001, 0.001, 0.001])  # Use same as original LAS
-
-    # Create LAS file
-    las = laspy.LasData(header)
-    las.x, las.y, las.z = xyz[:, 0], xyz[:, 1], xyz[:, 2]
-
-    # Restore RGB
-    las.red = (rgb[:, 0] * 65535).astype(np.uint16)
-    las.green = (rgb[:, 1] * 65535).astype(np.uint16)
-    las.blue = (rgb[:, 2] * 65535).astype(np.uint16)
-
-    las.write(data_path_new)
-
-def segment_lidar(input_data_path,output_ras_path, output_label_path, output_seg_path):
-    #print(segment_lidar.__doc__)
-
-    viewpoint = view.TopView()
-    #viewpoint = view.PinholeView(interactive=True)
-
-    timeBefore = datetime.datetime.now()
-
-    model = samlidar.SamLidar(ckpt_path="/home/mcclelland/sam_vit_h_4b8939.pth",
-                               algorithm="segment-geospatial",
-                                model_type="vit_h")
-
-    #model = samlidar.SamLidar(ckpt_path="/home/mcclelland/sam_vit_h_4b8939.pth")
-
-    #model.mask.crop_n_layers = 1
-    #model.mask.crop_n_points_downscale_factor = 2
-    #model.mask.min_mask_region_area = 500
-    #model.mask.points_per_side = 10
-    #model.mask.pred_iou_thresh = 0.90
-    #model.mask.stability_score_thresh = 0.92
-
-    points = model.read(input_data_path)
-    cloud, non_ground, ground = model.csf(points)
-
-    labels, *_ = model.segment(points=points, view=viewpoint, image_path=output_ras_path,
-                               labels_path=output_label_path)
-    model.write(points=points, non_ground=non_ground, ground=ground, segment_ids=labels, save_path=output_seg_path)
-
-    timeAfter = datetime.datetime.now()
-
-    timeForProcessing = timeAfter - timeBefore
-    print("The time for complete processing is: %s sec" % (datetime.timedelta(
-        seconds=timeForProcessing.seconds)))
 
 def main():
     parser = argparse.ArgumentParser()
@@ -115,7 +25,6 @@ def main():
     experim_output_folder = "/home/mcclelland/application_data/experim_output/"
 
     input_lidar = lidar_folder + "1km_538_5930.las"
-    output_ply = lidar_folder + "1km_538_5930.ply"
     input_lidar_aoi_crop = cropped_folder + "1km_538_5930_cropped.las"
     input_lidar_aoi_downs = cropped_folder + "1km_538_5930_crop_downs_center.las"
     example_lidar = lidar_folder + "pointcloud.las"
@@ -134,7 +43,7 @@ def main():
 
     input_lidar_aoi_trees = cropped_folder + "1km_537_5931_crop_sin_trees_2.las"
 
-    # This is to normalize by interpolated DEM taking the pixel with ground class values 0
+    # This is to normalize by interpolated DEM taking the pixel with ground class values 2
     #PlantClusterDetector.create_normalized_las(input_lidar_aoi_downs,input_lidar_merged_n)
     #PlantClusterDetector.create_normalized_las(input_lidar_aoi_crop_2, input_lidar_aoi_crop_2_n)
 
@@ -149,17 +58,13 @@ def main():
     output_downs_class_geoj_3 = cropped_folder + "1km_537_5930_crop_50m_class"
 
     output_path_cluster = experim_output_folder + "1km_538_5930_cluster_50-70-zFa-zFi_CC_N_HDBSCAN"
-    output_path_cluster_2 = experim_output_folder + "altes_land_n_downs_cluster_50-70-zFa-zFi_CC_N_HDBSCAN"
-    #output_path_cluster_2 = experim_output_folder + "1km_538_5930_n_downs_7-70-zFa-zFi_CC_N_HDBSCAN"
+    output_path_cluster_2 = experim_output_folder + "1km_538_5930_n_downs_7-70-zFa-zFi_CC_N_HDBSCAN"
     output_path_det_trees = experim_output_folder + "1km_538_5930_n_downs_trees_2.0_max_det.geojson"
     output_path_det_trees_2 = experim_output_folder + "1km_537_5930_n_downs_trees_2.5_cl_3_4_5_max_det.geojson"
     #input_path_lines = "/home/mcclelland/application_data/experim_output/1km_538_5930_cluster_50-70-zFa-zFi_CC_N_HDBSCAN_sm_polys_3_ori_s_a2.3_l2.0_m_ad5_mp3.geojson"
 
-    # This is to create a png from las file rgb values
-    #LasToFileCreator.las_to_topview_png(input_lidar_aoi_trees, input_lidar_aoi_trees.replace(".las", "") + "_d_5.png", True, 5.0)
-
     # This is to create either a las or geojson file where the points are colored by their given classification
-    #PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
+    PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
 
     detector = TreeDetector(
         resolution=0.5,
@@ -169,7 +74,7 @@ def main():
         vegetation_classes={3,4,5}  # LAS class 5 = high vegetation
     )
 
-    #detector.create_tree_tops(input_lidar_aoi_crop_n, output_path_det_trees, False)
+    detector.create_tree_tops(input_lidar_aoi_crop_n, output_path_det_trees, False)
 
     dbscan = False
 
@@ -223,16 +128,10 @@ def main():
                                                     use_centers_from_points=False
                                                     )
 
-    # This is using the segment_sam library, contains a bug.
-    #segment_lidar(input_lidar_aoi_crop, lidar_ras_result, lidar_lab_result, lidar_seg_result)
-    #segment_lidar(example_lidar, example_ras_res, example_lab_res, example_seg_res)
-
     # This is to display a las file with open 3D either by RGB or contained classification
-    #PointCloudOps.display_point_cloud(input_lidar_aoi_crop, "", False, class_column="classification")
+    PointCloudOps.display_point_cloud(input_lidar_aoi_crop, "", False, class_column="classification")
 
     print("Success!")
-
-
 
 if __name__ == "__main__":
     main()

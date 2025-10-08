@@ -1,15 +1,27 @@
-import open3d as o3d
-import laspy
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        point_cloud_ops
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
+import datetime
+
 import numpy as np
-import matplotlib.pyplot as plt
+import geopandas as gpd
 import geojson
+import laspy
+
 from shapely.geometry import Point, Polygon
 from scipy.spatial import ConvexHull
 from sklearn.neighbors import NearestNeighbors
 from sklearn.cluster import DBSCAN
-import geopandas as gpd
-import datetime
 
+import matplotlib.pyplot as plt
+import open3d as o3d
 
 class PointCloudOps:
     """

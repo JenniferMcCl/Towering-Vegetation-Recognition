@@ -1,3 +1,14 @@
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        plant_cluster_detector
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
+
 import time
 import laspy
 import geojson
@@ -6,9 +17,8 @@ import random
 
 import numpy as np
 import geopandas as gpd
-from shapely.geometry import shape, Point, LineString, mapping, MultiPoint
+from shapely.geometry import mapping, MultiPoint
 from shapely import concave_hull
-from shapely.ops import unary_union
 
 # Clustering methods
 from sklearn.cluster import DBSCAN

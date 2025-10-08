@@ -1,26 +1,35 @@
-import os
-import laspy
-import io
-import psycopg2
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        tree_detector
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
 
+import os
+from pathlib import Path
+
+import laspy
 import numpy as np
 import geopandas as gpd
-import pandas as pd
 
 import rasterio
 from shapely.geometry import Point, Polygon
 from rasterio.features import shapes
 
-import matplotlib.pyplot as plt
+from joblib import Parallel, delayed
+from itertools import product
 
 from scipy.ndimage import maximum_filter
 from skimage.morphology import disk
-from skimage.segmentation import watershed
+from skimage.segmentation import watershed, relabel_sequential
 from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
 
 from ld_modules.las_to_file_creator import LasToFileCreator
-from scipy.interpolate import RegularGridInterpolator
 
 class TreeDetector:
     def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0,
@@ -40,7 +49,7 @@ class TreeDetector:
         self.vegetation_classes = vegetation_classes
         self.rgb_nan = rgb_nan
 
-    def las_to_chm_from_normalized(self, las_path, chm_path, chm_plot_path, showplot=True):
+    def las_to_chm_from_normalized(self, las_path, chm_raster_path, chm_plot_path, chm_veg_raster_plot):
         """
         Generate CHM from a normalized LAS file by gridding max height per cell.
         Includes saving, plotting, and filtering by min/max height.
@@ -50,171 +59,64 @@ class TreeDetector:
         x, y, z = las.x, las.y, las.z
         classes = las.classification
 
-        # Filter unrealistic heights
-        valid_mask = (z >= 0) & (z <= self.max_tree_height)
-        x, y, z, classes = x[valid_mask], y[valid_mask], z[valid_mask], classes[valid_mask]
-
-        # Optional vegetation class filter
-        if self.use_class_filter:
-            mask = np.isin(classes, list(self.vegetation_classes))
-            x, y, z = x[mask], y[mask], z[mask]
-
-        # Grid setup
-        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(
-            x, y, self.resolution
-        )
-
-        df = pd.DataFrame({"row": row, "col": col, "z": np.asarray(z).astype(float)})
-
-        # CHM = maximum z (height) per cell
-        chm_df = df.groupby(["row", "col"])["z"].max().reset_index()
-        chm = np.full((height, width), np.nan, dtype=np.float32)
-        chm[chm_df["row"], chm_df["col"]] = chm_df["z"]
-
-        # Apply thresholds
-        chm[(chm < 0) | (chm > self.max_tree_height)] = np.nan
-        chm[chm < self.min_tree_height] = np.nan
-
-        # Interpolate NaNs if needed
-        chm_filled = LasToFileCreator.krige_fill(chm)
-
-        # Apply nodata
-        chm_filled = np.where(np.isnan(chm_filled), self.rgb_nan, chm_filled).astype(np.float32)
-
-        # Save CHM raster
-        with rasterio.open(
-                chm_path,
-                "w",
-                driver="GTiff",
-                height=height,
-                width=width,
-                count=1,
-                dtype="float32",
-                crs="EPSG:25832",
-                transform=transform,
-                nodata=self.rgb_nan,
-        ) as dst:
-            dst.write(chm_filled, 1)
-            dst.update_tags(
-                1,
-                STATISTICS_MINIMUM=float(np.nanmin(chm)) if np.any(~np.isnan(chm)) else 0,
-                STATISTICS_MAXIMUM=float(np.nanmax(chm)) if np.any(~np.isnan(chm)) else 0,
-            )
-
-        print(f"CHM saved as raster to {chm_path}")
-
-        # Plot Raster
-        fig, ax = plt.subplots()
-        im = ax.imshow(chm_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
-        cbar = fig.colorbar(im, ax=ax, label="Canopy Height (m)")
-        ax.set_title("CHM from Normalized LAS")
-        fig.savefig(chm_plot_path, dpi=300, bbox_inches="tight")
-
-        print(f"CHM saved as plot to {chm_plot_path}")
-
-        if showplot:
-            plt.show()
-
-        plt.close(fig)
-        return chm, transform
-
-    def las_to_interp_chm(self, las_path, chm_path, chm_plot_path, showplot=True):
-        """Generate CHM from LAS file by gridding DSM - DTM and optionally save GeoTIFF"""
-
-        las = laspy.read(las_path)
-        x, y, z = las.x, las.y, las.z
-        classes = las.classification
-
-        # Filter by height
-        valid_mask = z <= self.max_tree_height
-        x, y, z, classes = x[valid_mask], y[valid_mask], z[valid_mask], classes[valid_mask]
-
-        # Optional vegetation class filter
-        if self.use_class_filter:
-            mask = np.isin(classes, list(self.vegetation_classes))
-            x, y, z = x[mask], y[mask], z[mask]
-
-        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(
-            x, y, self.resolution
-        )
-
-        df = pd.DataFrame({"row": row, "col": col, "z": np.asarray(z).astype(float)})
-
-        # DSM (max z per cell)
-        dsm_df = df.groupby(["row", "col"])["z"].max().reset_index()
-        dsm = np.full((height, width), np.nan, dtype=np.float32)
-        dsm[dsm_df["row"], dsm_df["col"]] = dsm_df["z"]
-
-        # DTM (min z per cell)
-        dtm_df = df.groupby(["row", "col"])["z"].min().reset_index()
-        dtm = np.full((height, width), np.nan, dtype=np.float32)
-        dtm[dtm_df["row"], dtm_df["col"]] = dtm_df["z"]
-
-        # CHM
-        chm = dsm - dtm
-        chm[(chm < -150) | (chm > 150)] = np.nan
-        chm[chm < self.min_tree_height] = np.nan
-
-        # Interpolate NaNs if needed
-        chm_filled = LasToFileCreator.krige_fill(chm)
-
-        # Apply nodata value
-        chm_filled = np.where(np.isnan(chm_filled), self.rgb_nan, chm_filled).astype(np.float32)
-
-        # Save CHM raster
-        with rasterio.open(
-                chm_path,
-                "w",
-                driver="GTiff",
-                height=height,
-                width=width,
-                count=1,
-                dtype="float32",
-                crs="EPSG:25832",
-                transform=transform,
-                nodata=self.rgb_nan,
-        ) as dst:
-            dst.write(chm_filled, 1)
-            dst.update_tags(1, STATISTICS_MINIMUM=np.nanmin(chm), STATISTICS_MAXIMUM=np.nanmax(chm))
-
-        print(f"CHM saved as Raster to {chm_path}")
-
-        # Plot Raster
-        fig, ax = plt.subplots()
-        im = ax.imshow(chm_filled, extent=(x.min(), x.max(), y.min(), y.max()), origin="lower")
-        cbar = fig.colorbar(im, ax=ax, label="Elevation (m)")
-        ax.set_title(f"Interpolated CHM from Ground Points")
-        fig.savefig(chm_plot_path, dpi=300, bbox_inches="tight")
-
-        print(f"CHM saved as plot to {chm_plot_path}")
+        ground, dem_raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, chm_raster_path, chm_plot_path, "nearest")
 
 
-        # Close to free memory
-        plt.close(fig)
-        return chm, transform
+        veg_mask = np.isin(classes, list(self.vegetation_classes)) & (z >= 0)
+        veg_x, veg_y = x[veg_mask], y[veg_mask]
 
-    def load_chm(self, chm_path, nodata_value=None, min_tree_height=None):
+        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(veg_x, veg_y, 0.2,
+                                                                                                           True)
+
+        mask = np.zeros((height, width), dtype=np.uint8)
+
+        valid = (row >= 0) & (row < height) & (col >= 0) & (col < width)
+        mask[row[valid], col[valid]] = 1
+
+        # --- Apply mask after interpolation
+        chm_masked = np.where(mask == 1, dem_raster, np.nan)
+        LasToFileCreator.save_as_raster(chm_masked, x, y, chm_veg_raster_plot)
+
+    def load_chm(self, chm_path, nodata_value=None):
         with rasterio.open(chm_path) as src:
             chm = src.read(1).astype(np.float32)
             transform = src.transform
             nodata = src.nodata if nodata_value is None else nodata_value
+
+        # Apply thresholds
+        chm[(chm < 0) | (chm > self.max_tree_height)] = np.nan
+        chm[chm < self.min_tree_height] = np.nan
 
         # Restore NaNs from nodata
         if nodata is not None:
             chm = np.where(chm == nodata, np.nan, chm)
 
         # Restore height threshold (if you want the same masking)
-        if min_tree_height is not None:
-            chm[chm < min_tree_height] = np.nan
+        if self.min_tree_height is not None:
+            chm[chm < self.min_tree_height] = np.nan
 
         return chm, transform
 
-    def get_tree_tops_max(self, chm, footprint_radius=1):
-        """Detect local maxima as tree tops using maximum filter"""
-        footprint = disk(footprint_radius)
-        local_max = maximum_filter(chm, footprint.shape, mode='nearest') == chm
-        tree_mask = np.logical_and(local_max, ~np.isnan(chm))
-        return tree_mask
+    def create_tree_tops(self, path, output_geojson, watershed=True):
+        """Main entry point: generate CHM, detect trees, and export GeoJSON"""
+
+        path_r = path.replace(".las", ".tiff")
+        path_p = path.replace(".las", ".png")
+        path_veg = path.replace(".las", "_veg.tiff")
+        ext = os.path.splitext(path)[1].lower()
+        if ext in ['.las', '.laz']:
+            self.las_to_chm_from_normalized(path, path_r, path_p, path_veg)
+        else:
+            raise ValueError("Unsupported file format")
+
+        chm, transform = self.load_chm(path_r, nodata_value=self.rgb_nan)
+
+        gdf = None
+        if watershed:
+            gdf = self.detect_tree_tops_by_watershed(chm, 2, self.min_tree_height, output_geojson , transform)
+        else:
+            gdf = self.detect_tree_top_by_max(chm, transform, output_geojson)
+        return gdf
 
     def detect_tree_tops_by_watershed(self, chm, min_distance=1, min_tree_height=3.0, geojson_path="", transform=None):
         """Detect local maxima as tree tops using maximum filter"""
@@ -223,8 +125,11 @@ class TreeDetector:
         for i, (r, c) in enumerate(coordinates, start=1):
             markers[r, c] = i
 
-        # Step 2: Watershed on -CHM to grow from peaks
-        labels = watershed(-chm, markers, mask=~np.isnan(chm))
+        # Watershed on -CHM to grow from peaks
+        #labels = watershed(-chm, markers, mask=~np.isnan(chm))
+
+        labels = self.parallel_watershed(chm, markers, mask=~np.isnan(chm),
+                                    tile_size=512, overlap=32, n_jobs=24)
 
         # Optional: remove very small segments
         labels = remove_small_objects(labels, min_size=2)
@@ -240,10 +145,9 @@ class TreeDetector:
                 heights.append(np.nanmax(chm[mask]))
 
         gdf = gpd.GeoDataFrame({'height': heights}, geometry=polygons, crs='EPSG:25832')
-        gdf.to_file(geojson_path, driver='GeoJSON')
+        gdf.to_file(Path(geojson_path), driver='GeoJSON')
         print(f"Saved Watershed Treetops to: {geojson_path}")
         return gdf
-
 
     def detect_tree_top_by_max(self, chm, transform, output_path):
         """Detect local maxima as tree tops using maximum filter and create geojsons"""
@@ -266,20 +170,90 @@ class TreeDetector:
         print(f"Saved Max Treetops to: {output_path}")
         return gdf
 
-    def create_tree_tops(self, path, output_geojson, watershed=True, int_nan=--32768):
-        """Main entry point: generate CHM, detect trees, and export GeoJSON"""
+    def get_tree_tops_max(self, chm, footprint_radius=1):
+        """Detect local maxima as tree tops using maximum filter"""
+        footprint = disk(footprint_radius)
+        local_max = maximum_filter(chm, footprint.shape, mode="nearest") == chm
+        tree_mask = np.logical_and(local_max, ~np.isnan(chm))
+        return tree_mask
 
-        path_r = path.replace(".las", ".tiff")
-        path_p = path.replace(".las", ".png")
-        ext = os.path.splitext(path)[1].lower()
-        if ext in ['.las', '.laz']:
-            chm, transform = self.las_to_interp_chm(path, path_r, path_p, showplot=True)
-        else:
-            raise ValueError("Unsupported file format")
+    def parallel_watershed(self, chm, markers, mask=None, tile_size=512, overlap=32, n_jobs=8):
+        """
+        Parallel watershed segmentation for large CHMs.
 
-        gdf = None
-        if watershed:
-            self.detect_tree_tops_by_watershed(chm, 2, self.min_tree_height, output_geojson , transform)
-        else:
-            self.detect_tree_top_by_max(chm, transform, output_geojson)
-        return gdf
+        Parameters
+        ----------
+        chm : np.ndarray
+            Canopy height model (float) – higher = taller vegetation.
+        markers : np.ndarray
+            Marker image (int) with unique labels for initial seed points.
+        mask : np.ndarray, optional
+            Boolean mask; areas to process. If None, computed as ~np.isnan(chm).
+        tile_size : int
+            Size of tiles to process in parallel.
+        overlap : int
+            Overlap (pixels) between tiles to reduce border artifacts.
+        n_jobs : int
+            Number of parallel workers.
+
+        Returns
+        -------
+        np.ndarray
+            Label image after watershed, same shape as chm.
+        """
+        if mask is None:
+            mask = ~np.isnan(chm)
+
+        H, W = chm.shape
+        labels_out = np.zeros_like(markers, dtype=np.int32)
+        label_offset = 0
+
+        def process_tile(y0, y1, x0, x1):
+            """Process a single tile with overlap."""
+            chm_tile = chm[y0:y1, x0:x1]
+            markers_tile = markers[y0:y1, x0:x1]
+            mask_tile = mask[y0:y1, x0:x1]
+
+            if np.all(~mask_tile):
+                return None, (y0, y1, x0, x1)
+
+            labels_tile = watershed(-chm_tile, markers_tile, mask=mask_tile)
+            labels_tile, _, _ = relabel_sequential(labels_tile)
+            return labels_tile, (y0, y1, x0, x1)
+
+        # Build tile coordinates
+        steps_y = range(0, H, tile_size - overlap)
+        steps_x = range(0, W, tile_size - overlap)
+        tiles = []
+        for y, x in product(steps_y, steps_x):
+            y0 = max(0, y - overlap)
+            y1 = min(H, y + tile_size + overlap)
+            x0 = max(0, x - overlap)
+            x1 = min(W, x + tile_size + overlap)
+            tiles.append((y0, y1, x0, x1))
+
+        results = Parallel(n_jobs=n_jobs, prefer="threads", verbose=1)(
+            delayed(process_tile)(y0, y1, x0, x1) for (y0, y1, x0, x1) in tiles
+        )
+
+        # Stitch results
+        for labels_tile, (y0, y1, x0, x1) in results:
+            if labels_tile is None:
+                continue
+            # Crop away overlap borders
+            y0c = y0 + overlap if y0 > 0 else y0
+            y1c = y1 - overlap if y1 < H else y1
+            x0c = x0 + overlap if x0 > 0 else x0
+            x1c = x1 - overlap if x1 < W else x1
+
+            labels_crop = labels_tile[
+                          (y0c - y0):(y1c - y0),
+                          (x0c - x0):(x1c - x0)
+                          ]
+            mask_crop = (labels_crop > 0)
+            # Avoid label collision
+            labels_crop[mask_crop] += label_offset
+            labels_out[y0c:y1c, x0c:x1c][mask_crop] = labels_crop[mask_crop]
+            label_offset = labels_out.max()
+
+        return labels_out
