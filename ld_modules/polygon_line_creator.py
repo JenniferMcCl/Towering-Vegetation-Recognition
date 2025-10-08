@@ -310,7 +310,7 @@ class PolygonLineCreator:
                 continue
             group = [i]
             visited.add(i)
-            print(f"\nGroup {len(groups)} starting from polygon {i}")
+            #print(f"\nGroup {len(groups)} starting from polygon {i}")
 
             for j in range(n):
                 if j == i:
@@ -331,10 +331,10 @@ class PolygonLineCreator:
                 if perp_dist <= max_perp_dist:
                     group.append(j)
                     visited.add(j)
-                    print(f"  Added {j}: angle_diff={angle_diff:.2f}°, perp_dist={perp_dist:.2f}m")
+                    #print(f"  Added {j}: angle_diff={angle_diff:.2f}°, perp_dist={perp_dist:.2f}m")
 
             groups.append(group)
-            print(f"→ Final group size: {len(group)}")
+            #print(f"→ Final group size: {len(group)}")
 
         labels = -np.ones(n, dtype=int)
         for group_id, group in enumerate(groups):

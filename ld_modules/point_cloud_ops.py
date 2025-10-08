@@ -21,7 +21,9 @@ from sklearn.neighbors import NearestNeighbors
 from sklearn.cluster import DBSCAN
 
 import matplotlib.pyplot as plt
+
 import open3d as o3d
+from PIL import Image, ImageEnhance
 
 class PointCloudOps:
     """
@@ -41,6 +43,91 @@ class PointCloudOps:
         8: (0, 0, 255),      # Water
         9: (255, 255, 0),    # Bridges/Other
     }
+
+    # This is to render pointclouds with open3d
+    @staticmethod
+    def render_pointcloud(input_path, output_path):
+
+        """Return inline HTML or display rendered laz or las file as plot for PC from given path.
+        Inline HTML Link must be pasted in new browser tab to load PC image.
+        Rendering takes a while since PC are very high resolution."""
+
+        # Load point cloud
+        pcd = o3d.geometry.PointCloud()  # or .las converted to ply
+        las = laspy.read(input_path)
+
+        points = np.vstack((las.x, las.y, las.z)).T
+
+        # Color logic (same as yours)
+        if hasattr(las, 'red') and hasattr(las, 'green') and hasattr(las, 'blue'):
+            colors_raw = np.vstack((las.red, las.green, las.blue)).T.astype(np.float32)
+            max_val = np.max(colors_raw)
+            divisor = 65535.0 if max_val > 255 else 255.0
+            colors_scaled = np.clip(colors_raw / divisor, 0.0, 1.0)
+        else:
+            print("LAS file contains no RGB information. Assigning default gray.")
+            colors_scaled = np.ones_like(points) * 0.5
+
+        pcd.points = o3d.utility.Vector3dVector(points)
+        pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
+        img = PointCloudOps._render_pointcloud_to_image(pcd)
+
+        # Convert to NumPy and plot using matplotlib
+        np_img = np.asarray(img)
+        fig, ax = plt.subplots()
+        ax.axis('off')
+        ax.imshow(np_img)
+        plt.savefig(output_path, format='png', bbox_inches='tight', pad_inches=0)
+        plt.close(fig)
+
+    @staticmethod
+    def _render_pointcloud_to_image(pcd, width=1920, height=1080, background=[0, 0, 0, 1], factor=0.5):
+
+        # Create renderer
+        renderer = o3d.visualization.rendering.OffscreenRenderer(width, height)
+
+        # Scene & Material
+        scene = renderer.scene
+        scene.set_background(np.array(background, dtype=np.float32))
+        mat = o3d.visualization.rendering.MaterialRecord()
+        mat.shader = "defaultUnlit"
+
+        # Add point cloud
+        scene.add_geometry("pcd", pcd, mat)
+
+        # Get bounding box and center
+        bbox = pcd.get_axis_aligned_bounding_box()
+        center = bbox.get_center()
+        center[1] += 100.0
+
+        extent = bbox.get_extent()
+
+        # Compute distance to "zoom"
+        distance = max(extent) * factor
+        angle_rad = np.deg2rad(-45)
+        lookat = np.array(center, dtype=np.float32)
+        eye = lookat + np.array([
+            0,  # X
+            distance * np.sin(angle_rad),  # Y
+            distance * np.cos(angle_rad)  # Z
+        ])
+        up = np.array([0, -1, 0], dtype=np.float32)
+
+        # Setup camera
+        renderer.setup_camera(60.0, lookat, eye, up)
+
+        # Render and return as image
+        img = renderer.render_to_image()
+        img_np = np.asarray(img)
+        img_pil = Image.fromarray(img_np)
+
+        lut = [int((i / 255.0) ** (1 / 1.0) * 255) for i in range(256)]
+        img_gam = img_pil.point(lut * 3)
+
+        enhancer = ImageEnhance.Contrast(img_gam)
+
+        img_enhanced = enhancer.enhance(1.0)
+        return img_enhanced.rotate(180)
 
     @staticmethod
     def view_pointcloud():
