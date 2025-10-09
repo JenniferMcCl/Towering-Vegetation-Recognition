@@ -22,6 +22,9 @@ from sklearn.cluster import DBSCAN
 
 import matplotlib.pyplot as plt
 
+import os
+os.environ["OPEN3D_CPU_RENDERING"] = "true"
+os.environ["DISPLAY"] = ""
 import open3d as o3d
 from PIL import Image, ImageEnhance
 
@@ -43,6 +46,16 @@ class PointCloudOps:
         8: (0, 0, 255),      # Water
         9: (255, 255, 0),    # Bridges/Other
     }
+
+    @staticmethod
+    def render_pointcloud_matplotlib(points, colors, output_path):
+        fig = plt.figure(figsize=(8, 6))
+        ax = fig.add_subplot(111, projection="3d")
+        ax.scatter(points[:, 0], points[:, 1], points[:, 2],
+                   c=colors, s=0.5, linewidth=0)
+        ax.set_axis_off()
+        plt.savefig(output_path, bbox_inches="tight", pad_inches=0)
+        plt.close(fig)
 
     # This is to render pointclouds with open3d
     @staticmethod
@@ -68,17 +81,19 @@ class PointCloudOps:
             print("LAS file contains no RGB information. Assigning default gray.")
             colors_scaled = np.ones_like(points) * 0.5
 
-        pcd.points = o3d.utility.Vector3dVector(points)
-        pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
-        img = PointCloudOps._render_pointcloud_to_image(pcd)
+        PointCloudOps.render_pointcloud_matplotlib(points, colors_scaled, output_path)
+
+        #pcd.points = o3d.utility.Vector3dVector(points)
+        #pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
+        #img = PointCloudOps._render_pointcloud_to_image(pcd)
 
         # Convert to NumPy and plot using matplotlib
-        np_img = np.asarray(img)
-        fig, ax = plt.subplots()
-        ax.axis('off')
-        ax.imshow(np_img)
-        plt.savefig(output_path, format='png', bbox_inches='tight', pad_inches=0)
-        plt.close(fig)
+        #np_img = np.asarray(img)
+        #fig, ax = plt.subplots()
+        #ax.axis('off')
+        #ax.imshow(np_img)
+        #plt.savefig(output_path, format='png', bbox_inches='tight', pad_inches=0)
+        #plt.close(fig)
 
     @staticmethod
     def _render_pointcloud_to_image(pcd, width=1920, height=1080, background=[0, 0, 0, 1], factor=0.5):
