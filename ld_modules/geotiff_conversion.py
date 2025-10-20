@@ -16,11 +16,15 @@ from pathlib import Path
 import rasterio
 import numpy as np
 from PIL import Image
+import os
 
 class GeoTiffConversion:
 
     @staticmethod
     def raster_to_png(input_path):
+        if os.path.exists(input_path.with_suffix(".png")):
+            return
+
         with rasterio.open(input_path) as src:
             # Read RGB bands (assuming 1=R, 2=G, 3=B)
             r = src.read(1)
