@@ -28,6 +28,7 @@ from skimage.morphology import disk
 from skimage.segmentation import watershed, relabel_sequential
 from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
+from scipy.ndimage import binary_dilation, gaussian_filter
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
@@ -49,33 +50,37 @@ class TreeDetector:
         self.vegetation_classes = vegetation_classes
         self.rgb_nan = rgb_nan
 
-    def las_to_chm_from_normalized(self, las_path, chm_raster_path, chm_plot_path, chm_veg_raster_plot):
+    def las_to_chm_from_normalized(self, las_path, chm_raster_path, chm_plot_path, chm_veg_raster, chm_veg_plot_path,
+                                   nodata_value=-9999, mask_dilation_iterations=2):
         """
         Generate CHM from a normalized LAS file by gridding max height per cell.
-        Includes saving, plotting, and filtering by min/max height.
+        Includes saving, plotting, and filtering by vegetation classes.
+
+        Parameters:
+            las_path: path to LAS file
+            chm_raster_path: path to save DEM/CHM raster
+            chm_plot_path: path to save plot
+            chm_veg_raster: path to save masked CHM raster (vegetation only)
+            nodata_value: value for masked pixels
+            mask_dilation_iterations: optional dilation to slightly expand vegetation mask
         """
 
+        # --- Read LAS ---
         las = laspy.read(las_path)
         x, y, z = las.x, las.y, las.z
         classes = las.classification
 
-        ground, dem_raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, chm_raster_path, chm_plot_path, "nearest")
+        # --- Generate CHM raster ---
+        LasToFileCreator.create_interp_las_save_raster_and_plot(
+            x, y, z, las.x, las.y, chm_raster_path, chm_plot_path, "nearest", False, self.rgb_nan,
+        )
+
+        # --- Generate masked CHM raster ---
+        LasToFileCreator.create_interp_las_save_raster_and_plot(
+            x, y, z, las.x, las.y, chm_veg_raster, chm_veg_plot_path, "nearest", False, self.rgb_nan, list(self.vegetation_classes), classes
+        )
 
 
-        veg_mask = np.isin(classes, list(self.vegetation_classes)) & (z >= 0)
-        veg_x, veg_y = x[veg_mask], y[veg_mask]
-
-        width, height, col, row, x_shifted, y_shifted, transform = LasToFileCreator.get_raster_and_shifted(veg_x, veg_y, 0.2,
-                                                                                                           True)
-
-        mask = np.zeros((height, width), dtype=np.uint8)
-
-        valid = (row >= 0) & (row < height) & (col >= 0) & (col < width)
-        mask[row[valid], col[valid]] = 1
-
-        # --- Apply mask after interpolation
-        chm_masked = np.where(mask == 1, dem_raster, np.nan)
-        LasToFileCreator.save_as_raster(chm_masked, x, y, chm_veg_raster_plot)
 
     def load_chm(self, chm_path, nodata_value=None):
         with rasterio.open(chm_path) as src:
@@ -105,7 +110,7 @@ class TreeDetector:
         path_veg = path.replace(".las", "_veg.tiff")
         ext = os.path.splitext(path)[1].lower()
         if ext in ['.las', '.laz']:
-            self.las_to_chm_from_normalized(path, path_r, path_p, path_veg)
+            self.las_to_chm_from_normalized(path, path_r, path_p, path_veg, nodata_value=self.rgb_nan)
         else:
             raise ValueError("Unsupported file format")
 

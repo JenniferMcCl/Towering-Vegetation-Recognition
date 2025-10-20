@@ -236,7 +236,7 @@ class LasToFileCreator:
 
     # Helpers for DEM and raster creation
     @staticmethod
-    def create_interp_las_save_raster_and_plot(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path, i_type="linear", interp_las= False):
+    def create_interp_las_save_raster_and_plot_old(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path, i_type="linear", interp_las= False):
 
         start = time.time()
         print(f"Number of ground points: {len(x)}")
@@ -304,6 +304,102 @@ class LasToFileCreator:
             coords_xy = np.vstack((y_las, x_las)).T
             ground_z = interp(coords_xy)
             print(f"Ground_z stats: min={np.nanmin(ground_z)}, max={np.nanmax(ground_z)}, nans={np.sum(np.isnan(ground_z))}")
+            return ground_z, dem_raster
+        else:
+            return None, dem_raster
+
+    @staticmethod
+    def create_interp_las_save_raster_and_plot(
+            x, y, z, x_las, y_las, dem_raster_path, dem_plot_path,
+            i_type="linear", interp_las=False, no_data=-9999, mask_classes=None, las_classes=None
+    ):
+        """
+        Optionally mask points by vegetation (or other classes) before interpolation.
+
+        Parameters:
+            mask_classes: list or set of class IDs to keep (optional)
+            las_classes: array of point classes (needed if mask_classes is not None)
+        """
+
+        start = time.time()
+        print(f"Number of original points: {len(x)}")
+
+        res = 0.2
+        nx, ny = 5000, 5000
+
+        # --- Optional masking ---
+        if mask_classes is not None and las_classes is not None:
+            mask = np.isin(las_classes, mask_classes) & (z >= 0)
+            x = x[mask]
+            y = y[mask]
+            z = z[mask]
+            print(f"After masking, {len(x)} points remain")
+
+        # --- Prepare DataFrame for max z per cell ---
+        pdf = pd.DataFrame({
+            "x": np.asarray(x).astype(float),
+            "y": np.asarray(y).astype(float),
+            "z": np.asarray(z).astype(float)
+        })
+
+        pdf = pdf.dropna(subset=["z"])
+
+        # Compute integer row/col indices for raster
+        x_min_full, x_max_full = x_las.min(), x_las.max()
+        y_min_full, y_max_full = y_las.min(), y_las.max()
+
+        pdf["col"] = ((pdf["x"] - x_min_full) / res).astype(int)
+        pdf["row"] = ((y_max_full - pdf["y"]) / res).astype(int)  # invert y
+
+        # Keep highest z per cell
+        z_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
+        x_unique = x_min_full + z_max["col"].values * res
+        y_unique = y_max_full - z_max["row"].values * res
+        z_unique = z_max["z"].values
+
+        print(f"Reduced to {len(z_unique)} pixels with max z per cell")
+
+        # --- Create fixed interpolation grid over full LAS extent ---
+        x_lin = np.linspace(x_min_full, x_max_full, nx)
+        y_lin = np.linspace(y_min_full, y_max_full, ny)
+        grid_x, grid_y = np.meshgrid(x_lin, y_lin)
+
+        # --- Interpolate in chunks ---
+        n_jobs = 24
+        n_chunks = 8
+        rows = np.linspace(0, grid_x.shape[0], n_chunks + 1, dtype=int)
+        print(f"Interpolation will be done in {n_chunks} chunks with row indices: {rows}")
+
+        results = Parallel(n_jobs=n_jobs, prefer="threads")(
+            delayed(LasToFileCreator.interp_chunk)(
+                rows[i], rows[i + 1], grid_x, grid_y, x_unique, y_unique, z_unique, i_type
+            )
+            for i in range(n_chunks)
+        )
+
+        dem_parallel = np.vstack(results)
+
+        # --- Fill empty pixels with nodata_value ---
+        dem_parallel = np.where(np.isnan(dem_parallel), no_data, dem_parallel)
+
+        end = time.time()
+        print(f"Time taken for interpolation: {end - start:.2f} seconds")
+
+        # --- Save raster and plot ---
+        dem_raster = dem_parallel[::-1, :]  # flip y for image convention
+        print(f"Saving DEM raster to {dem_raster_path}")
+        LasToFileCreator.save_as_raster(dem_raster, x_las, y_las, dem_raster_path)
+        print(f"Saving DEM plot to {dem_plot_path}")
+        LasToFileCreator.save_as_plot(dem_parallel, x_las, y_las, dem_plot_path)
+
+        # --- Optional interpolation back to LAS points ---
+        if interp_las:
+            interp = RegularGridInterpolator((y_lin, x_lin), dem_parallel,
+                                             bounds_error=False, fill_value=np.nan)
+            coords_xy = np.vstack((y_las, x_las)).T
+            ground_z = interp(coords_xy)
+            print(
+                f"Ground_z stats: min={np.nanmin(ground_z)}, max={np.nanmax(ground_z)}, nans={np.sum(np.isnan(ground_z))}")
             return ground_z, dem_raster
         else:
             return None, dem_raster
