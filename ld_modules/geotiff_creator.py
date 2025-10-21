@@ -15,6 +15,7 @@ import laspy
 
 import numpy as np
 import pandas as pd
+from scipy.ndimage import binary_closing
 
 import rasterio
 import io
@@ -39,8 +40,7 @@ class GeoTiffCreator:
         include_class: bool = True,
         interpolate: bool = True,
         mask_veg:bool = False,
-        rgb_nan:int=-32768,
-        save_to_disk=True
+        rgb_nan:int=-32768
     ):
         """
         Main method to convert a LAS file to a multi-band GeoTIFF image.
@@ -194,46 +194,68 @@ class GeoTiffCreator:
 
         print(f"GeoTIFF saved: {output_tiff_path} ({time.time() - start:.2f}s)")
 
-        # Write to memory
-        memfile = io.BytesIO()
+    @staticmethod
+    def las_to_class_mask_geotiff(las_path: str, output_tiff_path: str,
+                                  downscale: bool = True, down_scale_factor: float = 1.0,
+                                  classes: list[int] = None,
+                                  fill_holes: bool = True,
+                                  hole_size: int = 3):
+        """
+        Creates a binary class occupancy mask GeoTIFF from a LAS file.
+
+        Parameters:
+            las_path (str): Input LAS file path.
+            output_tiff_path (str): Output GeoTIFF path.
+            downscale (bool): Whether to downscale coordinates.
+            down_scale_factor (float): Scaling factor.
+            classes (list[int]): List of class IDs to include in mask.
+            fill_holes (bool): Whether to fill small gaps in valid regions.
+            hole_size (int): Size of structuring element for hole filling.
+        """
+        las = laspy.read(las_path)
+        x, y = las.x, las.y
+        las_classes = las.classification
+
+        if classes is None or len(classes) == 0:
+            raise ValueError("Must provide at least one class ID in 'classes' parameter")
+
+        # Boolean mask of points belonging to requested classes
+        point_mask = np.isin(las_classes, classes)
+
+        # Use your existing method for rasterization / pixel index calculation
+        width, height, col, row, _, _, transform = LasToFileCreator.get_raster_and_shifted(
+            x, y, down_scale_factor, downscale
+        )
+
+        # Initialize empty mask raster
+        mask_raster = np.zeros((height, width), dtype=np.uint8)
+
+        # Assign 1 to pixels touched by any point of the requested classes
+        mask_raster[row[point_mask], col[point_mask]] = 1
+
+        # Optional: fill small holes inside valid areas
+        if fill_holes:
+            struct_elem = np.ones((hole_size, hole_size), dtype=bool)
+            mask_raster = binary_closing(mask_raster, structure=struct_elem).astype(np.uint8)
+
+        # Save as GeoTIFF
+        os.makedirs(os.path.dirname(output_tiff_path), exist_ok=True)
         with rasterio.open(
-                memfile,
+                output_tiff_path,
                 'w',
                 driver='GTiff',
                 height=height,
                 width=width,
-                count=band_count,
-                dtype=band_dtype,
-                crs='EPSG:25832',
+                count=1,
+                dtype=rasterio.uint8,
                 transform=transform,
-                nodata=rgb_nan
+                crs='EPSG:25832'
         ) as dst:
-            dst.write(np.clip(raster_r, 0, 255).astype(rasterio.float32), 1)
-            dst.update_tags(1, description='Red')
-            dst.write(np.clip(raster_g, 0, 255).astype(rasterio.float32), 2)
-            dst.update_tags(2, description='Green')
-            dst.write(np.clip(raster_b, 0, 255).astype(rasterio.float32), 3)
-            dst.update_tags(3, description='Blue')
+            dst.write(mask_raster, 1)
+            dst.update_tags(1, description=f'Binary mask for classes: {classes}')
 
-            idx = 4
-            if include_height:
-                dst.write(raster_z.astype(rasterio.float32), idx)
-                dst.update_tags(idx, description='Height (max Z)')
-                idx += 1
-
-            if include_class:
-                dst.write(raster_class.astype(rasterio.uint8), idx)
-                dst.update_tags(idx, description='Classification')
-                idx += 1
-
-            for name, band in vi_bands.items():
-                dst.write(band.astype(rasterio.float32), idx)
-                dst.update_tags(idx, description=name)
-                idx += 1
-            pass
-
-        memfile.seek(0)
-        return psycopg2.Binary(memfile.read())
+        print(f"Saved class mask GeoTIFF to {output_tiff_path}")
+        return mask_raster, transform
 
     @staticmethod
     def extract_scalar_z_array(z_array):

@@ -235,78 +235,6 @@ class LasToFileCreator:
         print(f"Saved normalized LAS file to {new_las_path}")
 
     # Helpers for DEM and raster creation
-    @staticmethod
-    def create_interp_las_save_raster_and_plot_old(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path, i_type="linear", interp_las= False):
-
-        start = time.time()
-        print(f"Number of ground points: {len(x)}")
-
-        pdf = pd.DataFrame({
-            "x": np.asarray(x).astype(float),  # your LiDAR point coordinates
-            "y": np.asarray(y).astype(float),
-            "z": np.asarray(z).astype(float)
-        })
-
-        pdf = pdf.dropna(subset=["z"])
-
-        # Define your grid resolution
-        res = 0.2  # meters per pixel, for example
-
-        # Compute integer row/col indices
-        pdf["col"] = ((pdf["x"] - pdf["x"].min()) / res).astype(int)
-        pdf["row"] = ((pdf["y"].max() - pdf["y"]) / res).astype(int)  # invert y for image convention
-
-        # Keep only the highest z per pixel
-        z_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
-
-        # Convert back to x, y, z arrays
-        x_unique = pdf["x"].min() + z_max["col"].values * res
-        y_unique = pdf["y"].max() - z_max["row"].values * res
-        z_unique = z_max["z"].values
-
-        print(f"Reduced to {len(z_unique)} pixels with max z per cell")
-
-        # Create interpolation grid
-        ny, nx = 5000, 5000  # adjust if you want
-        x_lin = np.linspace(x.min(), x.max(), nx)
-        y_lin = np.linspace(y.min(), y.max(), ny)
-        grid_x, grid_y = np.meshgrid(x_lin, y_lin)
-
-        # Interpolate missing pixels (in chunks)
-        n_jobs = 24
-        n_chunks = 8
-        rows = np.linspace(0, grid_x.shape[0], n_chunks + 1, dtype=int)
-        print(f"Interpolation will be done in {n_chunks} chunks with row indices: {rows}")
-
-        results = Parallel(n_jobs=n_jobs, prefer="threads")(
-            delayed(LasToFileCreator.interp_chunk)(
-                rows[i], rows[i + 1], grid_x, grid_y, x_unique, y_unique, z_unique, i_type
-            )
-            for i in range(n_chunks)
-        )
-
-        # Stack results back into full DEM
-        dem_parallel = np.vstack(results)
-
-        end = time.time()
-        print(f"Time taken for interpolation: {end - start:.2f} seconds")
-
-        print(f"Saving DEM raster to {dem_raster_path}")
-        dem_raster = dem_parallel[::-1, :]
-        LasToFileCreator.save_as_raster(dem_raster, x, y, dem_raster_path)
-        print(f"Saving DEM plot to {dem_plot_path}")
-        LasToFileCreator.save_as_plot(dem_parallel, x, y, dem_plot_path)
-
-        if interp_las:
-            interp = RegularGridInterpolator((y_lin, x_lin), dem_parallel,
-                                             bounds_error=False, fill_value=np.nan)
-
-            coords_xy = np.vstack((y_las, x_las)).T
-            ground_z = interp(coords_xy)
-            print(f"Ground_z stats: min={np.nanmin(ground_z)}, max={np.nanmax(ground_z)}, nans={np.sum(np.isnan(ground_z))}")
-            return ground_z, dem_raster
-        else:
-            return None, dem_raster
 
     @staticmethod
     def create_interp_las_save_raster_and_plot(
@@ -324,6 +252,8 @@ class LasToFileCreator:
         start = time.time()
         print(f"Number of original points: {len(x)}")
 
+        # Hardset here since only working with this resolution.
+        # TODO: Pass as parameter if this should be generalized.
         res = 0.2
         nx, ny = 5000, 5000
 
@@ -387,10 +317,14 @@ class LasToFileCreator:
 
         # --- Save raster and plot ---
         dem_raster = dem_parallel[::-1, :]  # flip y for image convention
-        print(f"Saving DEM raster to {dem_raster_path}")
-        LasToFileCreator.save_as_raster(dem_raster, x_las, y_las, dem_raster_path)
-        print(f"Saving DEM plot to {dem_plot_path}")
-        LasToFileCreator.save_as_plot(dem_parallel, x_las, y_las, dem_plot_path)
+
+        if not os.path.exists(dem_raster_path):
+            print(f"Saving DEM raster to {dem_raster_path}")
+            LasToFileCreator.save_as_raster(dem_raster, x_las, y_las, dem_raster_path)
+
+        if not os.path.exists(dem_plot_path):
+            print(f"Saving DEM plot to {dem_plot_path}")
+            LasToFileCreator.save_as_plot(dem_parallel, x_las, y_las, dem_plot_path)
 
         # --- Optional interpolation back to LAS points ---
         if interp_las:
@@ -424,6 +358,7 @@ class LasToFileCreator:
             dst.write(dem_scaled_m, 1)
 
         print(f"Raster saved to {dem_raster_path}")
+        return transform
 
     @staticmethod
     def save_as_plot(dem_scaled_cm, x, y, dem_plot_path):

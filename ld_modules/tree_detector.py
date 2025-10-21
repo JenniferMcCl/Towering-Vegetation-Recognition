@@ -30,6 +30,7 @@ from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
 from scipy.ndimage import binary_dilation, gaussian_filter
 
+from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.las_to_file_creator import LasToFileCreator
 
 class TreeDetector:
@@ -50,8 +51,7 @@ class TreeDetector:
         self.vegetation_classes = vegetation_classes
         self.rgb_nan = rgb_nan
 
-    def las_to_chm_from_normalized(self, las_path, chm_raster_path, chm_plot_path, chm_veg_raster, chm_veg_plot_path,
-                                   nodata_value=-9999, mask_dilation_iterations=2):
+    def las_to_chm_from_normalized(self, las_path, chm_raster_path, chm_plot_path, chm_veg_raster):
         """
         Generate CHM from a normalized LAS file by gridding max height per cell.
         Includes saving, plotting, and filtering by vegetation classes.
@@ -68,19 +68,53 @@ class TreeDetector:
         # --- Read LAS ---
         las = laspy.read(las_path)
         x, y, z = las.x, las.y, las.z
-        classes = las.classification
+
+        # --- create output folder next to input laz ---
+        laz_dir, laz_name = os.path.split(las_path)
+        mask_dir = os.path.join(os.path.dirname(laz_dir), "mask")
+        os.makedirs(mask_dir, exist_ok=True)
+        mask_path = os.path.join(mask_dir, os.path.splitext(laz_name)[0] + "_mask.tif")
 
         # --- Generate CHM raster ---
-        LasToFileCreator.create_interp_las_save_raster_and_plot(
+        _, dem_masked = LasToFileCreator.create_interp_las_save_raster_and_plot(
             x, y, z, las.x, las.y, chm_raster_path, chm_plot_path, "nearest", False, self.rgb_nan,
         )
 
-        # --- Generate masked CHM raster ---
-        LasToFileCreator.create_interp_las_save_raster_and_plot(
-            x, y, z, las.x, las.y, chm_veg_raster, chm_veg_plot_path, "nearest", False, self.rgb_nan, list(self.vegetation_classes), classes
-        )
+        if not os.path.exists(mask_path):
+            # --- Generate the mask and keep in memory ---
+            mask_r, transform = GeoTiffCreator.las_to_class_mask_geotiff(
+                las_path,
+                mask_path,
+                classes=list(self.vegetation_classes),  # e.g., vegetation classes
+                downscale=True,
+                down_scale_factor=0.2,
+                fill_holes=True,
+                hole_size=3
+            )
+        else:
+            mask_r, transform = None, None
+            with rasterio.open(mask_path) as src:
+                mask_r = src.read(1).astype(np.uint8)
+                transform = src.transform
 
+        # --- Apply mask to CHM raster ---
+        dem_masked_final = np.where(mask_r, dem_masked, self.rgb_nan)
 
+        with rasterio.open(
+                chm_veg_raster,
+                'w',
+                driver='GTiff',
+                height=dem_masked_final.shape[0],
+                width=dem_masked_final.shape[1],
+                count=1,
+                dtype=dem_masked_final.dtype,
+                transform=transform,
+                crs='EPSG:25832',
+                nodata=self.rgb_nan
+        ) as dst:
+            dst.write(dem_masked_final, 1)
+
+        print(f"Saved masked DEM with vegetation to {chm_veg_raster}")
 
     def load_chm(self, chm_path, nodata_value=None):
         with rasterio.open(chm_path) as src:
