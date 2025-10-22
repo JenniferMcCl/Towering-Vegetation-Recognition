@@ -26,12 +26,20 @@ def save_gray_as_geotiff(gray_array: np.ndarray, output_folder: str, geotiff_pat
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-    with rasterio.open(output_path, 'w', driver='GTiff', count=1, dtype=gray_array.dtype,
-                       width=gray_array.shape[1], height=gray_array.shape[0],
-                       crs=crs, transform=transform) as dst:
-        dst.write(gray_array, 1)
-        dst.set_nodata(np.nan)  # Mark NaN values
-        dst.update_tags(1, description='Grayscale (normalized)')
+    with rasterio.open(
+            output_path,
+            'w',
+            driver='GTiff',
+            height=gray_array.shape[0],
+            width=gray_array.shape[1],
+            count=1,
+            dtype=gray_array.dtype,
+            crs=crs,
+            transform=transform,
+            nodata=np.nan  # <- specify nodata here
+    ) as dst:
+        dst.write(gray_array, 1)  # write band 1
+        dst.update_tags(1, description="Grayscale (normalized)")
 
     print(f"Grayscale saved to: {output_path}")
     return output_path
@@ -82,6 +90,8 @@ def compute_local_std(band: np.ndarray, window_size: int = 5) -> np.ndarray:
         return np.std(values)
     footprint = np.ones((window_size, window_size))
     out = generic_filter(band.astype(np.float32), _std, footprint=footprint, mode='mirror')
+    return out
+
 def compute_cc_size_roundness(gray: np.ndarray, threshold: float = 0.2, min_size: int = 5) -> Tuple[np.ndarray, np.ndarray]:
     binary = gray > threshold
     labeled = measure.label(binary, connectivity=2)
@@ -97,7 +107,6 @@ def compute_cc_size_roundness(gray: np.ndarray, threshold: float = 0.2, min_size
         perim = p.perimeter if p.perimeter > 0 else 1.0
         round_map[coords[:,0], coords[:,1]] = 4.0 * np.pi * p.area / (perim * perim + 1e-9)
     return size_map, round_map
-    return out
 
 def create_metric_stack(rgb_arr: np.ndarray, index_bands: Dict[str, np.ndarray], options: Dict) -> Tuple[np.ndarray, List[str]]:
     """
@@ -111,7 +120,7 @@ def create_metric_stack(rgb_arr: np.ndarray, index_bands: Dict[str, np.ndarray],
         print("[rgb] Computing Sobel magnitude")
         bands.append(compute_sobel_magnitude(rgb_arr)[np.newaxis, ...])
         names.append('sobel_mag')
-    if options.get('sobel_dir', False):
+    if options.get('sobel_dir', True):
         print("[rgb] Computing Sobel direction")
         bands.append(compute_sobel_direction(rgb_arr)[np.newaxis, ...])
         names.append('sobel_dir')
@@ -120,7 +129,7 @@ def create_metric_stack(rgb_arr: np.ndarray, index_bands: Dict[str, np.ndarray],
         print(f"[rgb] Computing local std window={w}")
         bands.append(compute_local_std(_to_gray(rgb_arr), window_size=w)[np.newaxis, ...])
         names.append(f'local_std_{w}')
-    if options.get('cc_shape', False):
+    if options.get('cc_shape', True):
         thr = options.get('cc_threshold', 0.2)
         ms, mr = compute_cc_size_roundness(_to_gray(rgb_arr), threshold=thr, min_size=options.get('cc_min_size', 5))
         bands.append(ms[np.newaxis, ...])
@@ -144,7 +153,7 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
     Read raster, compute selected RGB metrics, save grayscale band, and compute other metrics (Sobel, etc.)
     """
     arr, transform, ob = read_raster_bands(geotiff_path)
-    crs_obj, descs = ob  # read_raster_bands returns (crs, descriptions)
+    crs_obj, descs = ob  # descs is already a list/tuple of original band descriptions
 
     if arr.shape[0] >= 3:
         rgb = arr[:3].astype(np.float32)
@@ -154,14 +163,15 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
     gray_filename = os.path.splitext(os.path.basename(geotiff_path))[0] + "_gray.tif"
     gray_path = os.path.join(out_folder, "gray", gray_filename)
 
-    # Check and save grayscale
+    # Save grayscale
     gray_array = _to_gray(rgb, gray_path, out_folder, transform, crs_obj)
 
-    # Generate index bands
+    # --- Preserve original band descriptors ---
     index_bands = {}
     if arr.shape[0] > 3:
-        for i in range(3, arr.shape[0]):
-            index_bands[f'index_{i-2}'] = arr[i].astype(np.float32)
+        for i in range(3, arr.shape[0]):  # loop original indexing
+            band_name = descs[i] if i < len(descs) else f"aux_band_{i}"
+            index_bands[band_name] = arr[i].astype(np.float32)
 
     # Create metric stack
     basename = os.path.splitext(os.path.basename(geotiff_path))[0]

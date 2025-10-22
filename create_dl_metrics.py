@@ -12,10 +12,10 @@ from dl_modules.pc_metrics import process_point_cloud
 
 DEFAULT_RGB_OPTIONS = {
     'sobel': True,
-    'sobel_dir': False,
+    'sobel_dir': True,
     'local_std': True,
     'local_std_window': 5,
-    'structure_tensor': False,
+    'structure_tensor': True,
     'cc_shape': True,
     'cc_threshold': 0.2,
     'cc_min_size': 5
