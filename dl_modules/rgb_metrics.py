@@ -10,29 +10,27 @@ import numpy as np
 from skimage import filters, measure
 from scipy.ndimage import generic_filter
 from typing import Dict, List, Tuple
-from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, normalize_stack, save_histograms
+from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, normalize_stack, save_histograms, load_existing_stack, find_matching_mask
 from scipy.ndimage import binary_closing
 import rasterio
 import os
-import matplotlib.pyplot as plt
-
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
-def save_gray_as_geotiff(gray_array: np.ndarray, output_folder: str, geotiff_path: str, transform: rasterio.transform.Affine, crs: str):
+def save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: rasterio.transform.Affine, crs: str):
     """
     Saves the grayscale array to GeoTIFF, including CRS, NaN value handling, and appropriate band name.
     """
-    gray_filename = os.path.splitext(os.path.basename(geotiff_path))[0] + "_gray.tif"
-    output_path = os.path.join(output_folder, "gray", gray_filename)
 
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    gray_array = LasToFileCreator.interpolate_nans_ground_values(gray_array, 5)
+    nan_count = np.isnan(gray_array).sum()
+    print(f"[gray] Remaining NaNs after interpolation: {nan_count}")
 
     with rasterio.open(
-            output_path,
+            output_name,
             'w',
             driver='GTiff',
             height=gray_array.shape[0],
@@ -46,10 +44,10 @@ def save_gray_as_geotiff(gray_array: np.ndarray, output_folder: str, geotiff_pat
         dst.write(gray_array, 1)  # write band 1
         dst.update_tags(1, description="Grayscale (normalized)")
 
-    print(f"Grayscale saved to: {output_path}")
-    return output_path
+    print(f"Grayscale saved to: {output_name}")
+    return output_name
 
-def _to_gray(rgb: np.ndarray, gray_path: str, output_folder: str, transform: rasterio.transform.Affine, crs: str) -> np.ndarray:
+def _to_gray(rgb: np.ndarray, gray_path: str, transform: rasterio.transform.Affine, crs: str) -> np.ndarray:
     """
     Converts RGB to grayscale, saves to a GeoTIFF if not already done, and returns the grayscale array.
     """
@@ -64,7 +62,7 @@ def _to_gray(rgb: np.ndarray, gray_path: str, output_folder: str, transform: ras
     gray = (gray - gray.min()) / (gray.max() - gray.min() + 1e-9)
 
     # Save grayscale to GeoTIFF
-    path = save_gray_as_geotiff(gray, output_folder, gray_path, transform, crs)
+    path = save_gray_as_geotiff(gray, gray_path, transform, crs)
     return gray
 
 def compute_sobel_magnitude(rgb: np.ndarray, gray_arr: np.ndarray) -> np.ndarray:
@@ -215,7 +213,7 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
     stack = np.vstack(bands)
     return stack.astype(np.float32), names
 
-def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gpu_interpolation: bool = False, debug: bool = True):
+def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder, options: Dict, use_gpu_interpolation: bool = False, debug: bool = True):
     """
     Read raster, compute selected RGB metrics, save grayscale band, and compute other metrics (Sobel, etc.)
     """
@@ -229,9 +227,10 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
 
     gray_filename = os.path.splitext(os.path.basename(geotiff_path))[0] + "_gray.tif"
     gray_path = os.path.join(out_folder, "gray", gray_filename)
+    os.makedirs(os.path.dirname(gray_path), exist_ok=True)
 
     # Save grayscale
-    gray_array = _to_gray(rgb, gray_path, out_folder, transform, crs_obj)
+    gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
 
     # --- Preserve original band descriptors ---
     index_bands = []
@@ -244,14 +243,14 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
     basename = os.path.splitext(os.path.basename(geotiff_path))[0]
     out_path = os.path.join(out_folder, basename + "_rgb_metrics.tif")
     if os.path.exists(out_path):
-        print(f"[rgb] Metrics available for {geotiff_path} at {out_path}")
-        return
+        print(f"[rgb] Metrics already exist for {geotiff_path} at {out_path}")
+        stack, names = load_existing_stack(out_path)
+    else:
+        stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
 
-    stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
-
-    # Optional: normalize metrics before saving
-    if options.get('normalize_metrics', True):
-        stack = normalize_stack(stack)
+        # Optional: normalize metrics before saving
+        if options.get('normalize_metrics', True):
+            stack = normalize_stack(stack)
 
     # Save histogram plots
     hist_folder = os.path.join(out_folder, "histograms")

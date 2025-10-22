@@ -376,23 +376,38 @@ class LasToFileCreator:
         plt.close(fig)
 
     @staticmethod
-    def interpolate_nans_ground_values(arr):
+    def interpolate_nans_ground_values(arr, window_size=3):
         """
-        Fills NaNs in a 2D array using 3×3 mean filter (PyTorch GPU accelerated).
+        Fills NaNs in a 2D array using NxN mean filter (PyTorch GPU accelerated).
+        Debug prints remaining NaNs before/after.
         """
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         t = torch.tensor(arr, dtype=torch.float32, device=device)
-        mask = ~torch.isnan(t)
 
+        # Debug before
+        n_before = torch.isnan(t).sum().item()
+        print(f"[DEBUG] NaNs before interpolation: {n_before}")
+
+        mask = ~torch.isnan(t)
         t_filled = torch.nan_to_num(t, nan=0.0)
         mask_f = mask.float()
 
-        kernel = torch.ones((1, 1, 3, 3), device=device)
-        t_sum = F.conv2d(t_filled.unsqueeze(0).unsqueeze(0), kernel, padding=1)
-        m_sum = F.conv2d(mask_f.unsqueeze(0).unsqueeze(0), kernel, padding=1)
+        # dynamically correct padding for arbitrary window_size
+        padding = window_size // 2
+
+        kernel = torch.ones((1, 1, window_size, window_size), device=device)
+        t_sum = F.conv2d(t_filled.unsqueeze(0).unsqueeze(0), kernel, padding=padding)
+        m_sum = F.conv2d(mask_f.unsqueeze(0).unsqueeze(0), kernel, padding=padding)
 
         filled = torch.where(mask, t, t_sum / torch.clamp(m_sum, min=1))
-        return filled.squeeze().cpu().numpy()
+
+        result = filled.squeeze().cpu().numpy()
+
+        # Debug after
+        n_after = np.isnan(result).sum()
+        print(f"[DEBUG] NaNs after interpolation:  {n_after}")
+
+        return result
 
     @staticmethod
     def interp_chunk(i_start, i_end, grid_x, grid_y, x, y, z, i_type="linear"):

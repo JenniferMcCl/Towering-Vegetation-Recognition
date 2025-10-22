@@ -120,3 +120,16 @@ def save_histograms(stack: np.ndarray, names: list, out_folder: str):
         plt.savefig(plot_path, dpi=150)
         plt.close()
 
+def load_existing_stack(out_path: str):
+    """
+    Load raster stack and band names if the raster already exists.
+    Returns: stack (bands,H,W), names (list of str)
+    """
+    with rasterio.open(out_path) as src:
+        stack = src.read()  # shape: (bands, H, W)
+        # Try to read band descriptions
+        names = []
+        for i in range(1, src.count + 1):
+            desc = src.tags(i).get('description', f'band_{i}')
+            names.append(desc)
+    return stack.astype(np.float32), names
