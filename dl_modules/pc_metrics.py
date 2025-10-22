@@ -29,7 +29,7 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
     width, height, col, row, x_s, y_s, transform = get_raster_and_shifted(x, y, down_scale_factor, downscale)
     if debug: print(f"[pc] Raster size {width}x{height}")
 
-    df = pd.DataFrame({'row': row, 'col': col, 'z': z})
+    df = pd.DataFrame({'row': row, 'col': col, 'z': np.asarray(z).astype(float)})
     # group by row,col
     grouped = df.groupby(['row','col'])['z']
     agg = grouped.agg(['count','mean','std','max'])
