@@ -12,6 +12,19 @@ from typing import Tuple, List, Optional
 import os
 import numpy as np
 import rasterio
+import matplotlib.pyplot as plt
+
+def find_matching_mask(rgb_path, mask_folder):
+    """
+    Given an RGB GeoTIFF path, find the mask file in mask_folder with the same ID.
+    """
+    rgb_base = os.path.splitext(os.path.basename(rgb_path))[0]  # e.g., "123_all_bands_r"
+    rgb_id = rgb_base.replace("_all_bands_r", "")
+    mask_filename = f"{rgb_id}_norm_mask.tif"
+    mask_path = os.path.join(mask_folder, mask_filename)
+    if not os.path.exists(mask_path):
+        raise FileNotFoundError(f"No matching mask found for {rgb_path} at {mask_path}")
+    return mask_path
 
 
 def read_raster_bands(path: str) -> Tuple[np.ndarray, rasterio.Affine, object]:
@@ -133,3 +146,4 @@ def load_existing_stack(out_path: str):
             desc = src.tags(i).get('description', f'band_{i}')
             names.append(desc)
     return stack.astype(np.float32), names
+

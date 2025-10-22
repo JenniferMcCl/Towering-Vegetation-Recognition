@@ -14,6 +14,7 @@ from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, nor
 from scipy.ndimage import binary_closing
 import rasterio
 import os
+from scipy.ndimage import binary_erosion
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
@@ -159,8 +160,6 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
     names = []
     H, W = rgb_arr.shape[1], rgb_arr.shape[2]
 
-    tasks = []
-
     def _sobel_mag():
         print("[rgb] Computing Sobel magnitude")
         return compute_sobel_magnitude(rgb_arr, gray_arr)[np.newaxis, ...], 'sobel_mag'
@@ -213,24 +212,34 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
     stack = np.vstack(bands)
     return stack.astype(np.float32), names
 
-def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder, options: Dict, use_gpu_interpolation: bool = False, debug: bool = True):
-    """
-    Read raster, compute selected RGB metrics, save grayscale band, and compute other metrics (Sobel, etc.)
-    """
+def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, options: dict, use_gpu_interpolation=False, debug=True):
+    # Load RGB
     arr, transform, ob = read_raster_bands(geotiff_path)
-    crs_obj, descs = ob  # descs is already a list/tuple of original band descriptions
+    crs_obj, descs = ob
 
     if arr.shape[0] >= 3:
         rgb = arr[:3].astype(np.float32)
     else:
-        rgb = np.tile(arr[0:1].astype(np.float32), (3, 1, 1))
+        rgb = np.tile(arr[0:1].astype(np.float32), (3,1,1))
 
+    # Save grayscale
     gray_filename = os.path.splitext(os.path.basename(geotiff_path))[0] + "_gray.tif"
     gray_path = os.path.join(out_folder, "gray", gray_filename)
     os.makedirs(os.path.dirname(gray_path), exist_ok=True)
-
-    # Save grayscale
     gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
+
+    # Find mask
+    mask_path = find_matching_mask(geotiff_path, mask_folder)
+    with rasterio.open(mask_path) as src:
+        mask_arr = src.read(1).astype(bool)  # True for vegetation pixels
+    if debug:
+        print(f"[rgb] Mask loaded: {mask_path}, shape={mask_arr.shape}")
+
+    mask_arr = binary_erosion(mask_arr, structure=np.ones((3,3)))
+    gray_array = gray_array[:-1, :-1]
+
+    # Apply mask to grayscale
+    gray_array = np.where(mask_arr, gray_array, np.nan)
 
     # --- Preserve original band descriptors ---
     index_bands = []
@@ -264,16 +273,11 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder, options:
     # Optionally: perform interpolation of NaNs inside closed regions (fill holes)
     if use_gpu_interpolation:
         if debug: print("[rgb] Applying PyTorch interpolation within closed valid areas")
-        # create validity mask from any non-NaN band (here use brightness)
-        valid = ~np.isnan(gray_array)
-        # morphological closing to define regions to fill
-        struct = np.ones((3,3), dtype=bool)
-        closed = binary_closing(valid, structure=struct)
         # For each band, apply interpolate only where band is NaN and inside closed region:
         for b in range(stack.shape[0]):
             band = stack[b]
             mask_valid = ~np.isnan(band)
-            to_fill = (~mask_valid) & closed
+            to_fill = (~mask_valid)
             if np.any(to_fill):
                 filled = LasToFileCreator.interpolate_nans_ground_values(band)
                 band[to_fill] = filled[to_fill]
