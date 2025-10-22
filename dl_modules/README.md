@@ -22,7 +22,7 @@ The output is a **raster with selectable bands** used as **DL training input** (
 
 ## RGB-DERIVED STRUCTURE METRICS
 
-### ✅ Sobel Edge Magnitude
+### Sobel Edge Magnitude
 
 **Purpose:** Detect edges for field texture, row patterns, or canopy boundaries.  
 **Calculation:**
@@ -45,7 +45,7 @@ Orchard →  O   O   O
 
 ---
 
-### ✅ Sobel Edge Direction
+### Sobel Edge Direction
 
 **Purpose:** Detect orientation of edges (helps separate aligned vineyards from random orchards).  
 **Calculation:**
@@ -58,7 +58,7 @@ theta = arctan2(∂I/∂y, ∂I/∂x)
 
 ---
 
-### ✅ Local Texture Variance (Sliding Window)
+### Local Texture Variance (Sliding Window)
 
 **Purpose:** Capture roughness or uniformity in the canopy.  
 **Calculation for window W×W:**
@@ -81,7 +81,7 @@ Forest:     ~~~^^~~^^~~
 
 ---
 
-### ✅ Connected Component Size & Roundness
+### Connected Component Size & Roundness
 
 **Purpose:** Detect individual blobs (trees) and their shape.  
 **Binary thresholding:**
@@ -114,7 +114,7 @@ Hedgerow:  ========
 
 ## LiDAR POINT CLOUD HEIGHT METRICS (per pixel or local window)
 
-### ✅ Max / Mean / Std
+### Max / Mean / Std
 
 ```python
 z_max = max(z_i)
@@ -125,7 +125,7 @@ z_std = std(z_i)
 - Captures canopy height and roughness  
 - Useful for distinguishing **tall forest vs. crops vs. shrubs**
 
-### ✅ Percentiles (P25, P50, P75, P95)
+### Percentiles (P25, P50, P75, P95)
 
 ```python
 P25, P50, P75, P95 = np.percentile(z_i, [25, 50, 75, 95])
@@ -135,7 +135,7 @@ P25, P50, P75, P95 = np.percentile(z_i, [25, 50, 75, 95])
 - **Hedgerows** → mid P95, narrow footprint  
 - **Crops** → low values  
 
-### ✅ Density per pixel
+### Density per pixel
 
 ```python
 D = number_of_points / pixel_area
@@ -144,7 +144,7 @@ D = number_of_points / pixel_area
 - **Hedgerows** → narrow dense bands  
 - **Orchards** → isolated dense clusters  
 
-### ✅ Coordinate calculation (rasterization)
+### Coordinate calculation (rasterization)
 
 ```python
 x_cell = x_min + c * res
@@ -179,12 +179,5 @@ Run:
 python main.py
 ```
 
----
 
-## NEXT STEPS
-
-- Export metrics as NumPy arrays for DL pipeline  
-- Add normalization or standardization per band  
-- Generate masks for same pixel grid  
-- Auto-generate `dataset.yaml` for SegFormer or UNet
 
