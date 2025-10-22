@@ -10,11 +10,12 @@ import numpy as np
 from skimage import filters, measure
 from scipy.ndimage import generic_filter
 from typing import Dict, List, Tuple
-from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, read_raster_bands_2
-from dl_modules.utils import interpolate_nans_ground_values
+from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands
 from scipy.ndimage import binary_closing
 import rasterio
 import os
+
+from ld_modules.las_to_file_creator import LasToFileCreator
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -267,7 +268,7 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
             mask_valid = ~np.isnan(band)
             to_fill = (~mask_valid) & closed
             if np.any(to_fill):
-                filled = interpolate_nans_ground_values(band)
+                filled = LasToFileCreator.interpolate_nans_ground_values(band)
                 band[to_fill] = filled[to_fill]
                 stack[b] = band
 

@@ -25,6 +25,7 @@ import pandas as pd
 import geopandas as gpd
 import geojson
 import laspy
+from typing import Tuple
 
 # For interpolation
 import torch
@@ -408,7 +409,16 @@ class LasToFileCreator:
         return dem_chunk
 
     @staticmethod
-    def get_raster_and_shifted(x, y, down_scale_factor=0.5, downscale=True):
+    def get_raster_and_shifted(x: np.ndarray, y: np.ndarray, down_scale_factor: float = 0.5, downscale: bool = True
+                               ) -> Tuple[int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, rasterio.Affine]:
+        """
+        Create pixel indices for given coordinates using the same logic as in your original helper.
+
+        Returns:
+            width, height, col, row, x_shifted, y_shifted, transform
+        """
+        x = np.asarray(x)
+        y = np.asarray(y)
         x_shifted = x - x.min()
         y_shifted = y - y.min()
         pixel_size = 1.0 * down_scale_factor if downscale else 1.0
@@ -416,7 +426,7 @@ class LasToFileCreator:
         width = int(np.ceil(x_shifted.max() / pixel_size))
         height = int(np.ceil(y_shifted.max() / pixel_size))
 
-        print(f"Output image: {width} x {height} pixels (pixel size: {pixel_size} m)")
+        print(f"[io] Output image: {width} x {height} pixels (pixel size: {pixel_size} m)")
 
         # Convert coordinates to pixel indices
         col = np.floor(x_shifted / pixel_size).astype(int)

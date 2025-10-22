@@ -11,6 +11,8 @@ from typing import List, Tuple
 from dl_modules.io_utils import get_raster_and_shifted, safe_update_raster_bands
 import os
 
+from ld_modules.las_to_file_creator import LasToFileCreator
+
 def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_factor: float = 0.2, downscale: bool = True,
                        metrics: List[str] = None, debug: bool = True) -> Tuple[np.ndarray, List[str], object]:
     """
@@ -26,7 +28,7 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
     if metrics is None:
         metrics = ['count','mean','std','p25','p75','p95','max']
 
-    width, height, col, row, x_s, y_s, transform = get_raster_and_shifted(x, y, down_scale_factor, downscale)
+    width, height, col, row, x_s, y_s, transform = LasToFileCreator.get_raster_and_shifted(x, y, down_scale_factor, downscale)
     if debug: print(f"[pc] Raster size {width}x{height}")
 
     df = pd.DataFrame({'row': row, 'col': col, 'z': np.asarray(z).astype(float)})
