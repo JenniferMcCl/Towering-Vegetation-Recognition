@@ -63,6 +63,16 @@ def read_raster_bands(path: str) -> Tuple[np.ndarray, rasterio.Affine, object]:
         descriptions = [src.tags(i + 1).get("description", f"band_{i+1}") for i in range(src.count)]
     return arr, transform, (crs, descriptions)
 
+def read_raster_bands_2(geotiff_path: str):
+    """
+    Reads a GeoTIFF file and returns its bands as a numpy array, transformation matrix, and metadata.
+    """
+    with rasterio.open(geotiff_path) as src:
+        arr = src.read()
+        transform = src.transform
+        metadata = (src.crs, src.descriptions)
+    return arr, transform, metadata
+
 
 def save_raster_bands(path: str, arr: np.ndarray, transform: rasterio.Affine, crs, dtype=None, descriptions: Optional[List[str]] = None):
     """
