@@ -10,10 +10,12 @@ import numpy as np
 from skimage import filters, measure
 from scipy.ndimage import generic_filter
 from typing import Dict, List, Tuple
-from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands
+from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, normalize_stack, save_histograms
 from scipy.ndimage import binary_closing
 import rasterio
 import os
+import matplotlib.pyplot as plt
+
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
@@ -150,7 +152,7 @@ def create_metric_stack_seq(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_ban
     stack = np.vstack(bands)
     return stack.astype(np.float32), names
 
-def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: Dict[str, np.ndarray], options: Dict) -> Tuple[np.ndarray, List[str]]:
+def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: list[Tuple], options: Dict) -> Tuple[np.ndarray, List[str]]:
     """
     Creates a metric stack for Sobel, Local Std, etc. based on the options provided.
     Metrics are computed in parallel threads.
@@ -203,10 +205,9 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
                 names.append(name)
 
     # Add any index bands
-    if index_bands:
-        for key, arr in index_bands.items():
-            bands.append(arr[np.newaxis, ...])
-            names.append(key)
+    for band_name, band_arr in index_bands:
+        bands.append(band_arr[np.newaxis, ...])
+        names.append(band_name)
 
     if len(bands) == 0:
         return np.zeros((0, H, W), dtype=np.float32), []
@@ -233,11 +234,11 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
     gray_array = _to_gray(rgb, gray_path, out_folder, transform, crs_obj)
 
     # --- Preserve original band descriptors ---
-    index_bands = {}
+    index_bands = []
     if arr.shape[0] > 3:
-        for i in range(3, arr.shape[0]):  # loop original indexing
+        for i in range(3, arr.shape[0]):
             band_name = descs[i] if i < len(descs) else f"aux_band_{i}"
-            index_bands[band_name] = arr[i].astype(np.float32)
+            index_bands.append((band_name, arr[i].astype(np.float32)))
 
     # Create metric stack
     basename = os.path.splitext(os.path.basename(geotiff_path))[0]
@@ -248,6 +249,14 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
 
     stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
 
+    # Optional: normalize metrics before saving
+    if options.get('normalize_metrics', True):
+        stack = normalize_stack(stack)
+
+    # Save histogram plots
+    hist_folder = os.path.join(out_folder, "histograms")
+    save_histograms(stack, names, hist_folder)
+
     if stack.shape[0] == 0:
         if debug:
             print(f"[rgb] No metrics requested for {geotiff_path}")
@@ -257,8 +266,7 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, options: Dict, use_gp
     if use_gpu_interpolation:
         if debug: print("[rgb] Applying PyTorch interpolation within closed valid areas")
         # create validity mask from any non-NaN band (here use brightness)
-        gray = _to_gray(rgb)
-        valid = ~np.isnan(gray)
+        valid = ~np.isnan(gray_array)
         # morphological closing to define regions to fill
         struct = np.ones((3,3), dtype=bool)
         closed = binary_closing(valid, structure=struct)

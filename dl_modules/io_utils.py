@@ -90,3 +90,33 @@ def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: L
     else:
         if debug: print(f"[io] Creating new raster {path} with {new_bands.shape[0]} bands")
         save_raster_bands(path, new_bands, transform, crs, dtype=dtype, descriptions=new_band_names)
+
+def normalize_stack(stack: np.ndarray) -> np.ndarray:
+    """
+    Normalize each band in a stack to [0, 1].
+    stack: (bands, H, W)
+    """
+    norm_stack = np.empty_like(stack, dtype=np.float32)
+    for i in range(stack.shape[0]):
+        band = stack[i]
+        band_min, band_max = np.nanmin(band), np.nanmax(band)
+        if band_max > band_min:
+            norm_stack[i] = (band - band_min) / (band_max - band_min)
+        else:
+            norm_stack[i] = band  # if constant, keep as is
+    return norm_stack
+
+
+def save_histograms(stack: np.ndarray, names: list, out_folder: str):
+    os.makedirs(out_folder, exist_ok=True)
+    for i, name in enumerate(names):
+        plt.figure(figsize=(4,3))
+        plt.hist(stack[i].ravel(), bins=50, color='blue', alpha=0.7)
+        plt.title(f'{name} histogram')
+        plt.xlabel('Value')
+        plt.ylabel('Count')
+        plt.tight_layout()
+        plot_path = os.path.join(out_folder, f"{name}.png")
+        plt.savefig(plot_path, dpi=150)
+        plt.close()
+

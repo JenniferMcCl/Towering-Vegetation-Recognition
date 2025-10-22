@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import laspy
 from typing import List, Tuple
-from dl_modules.io_utils import get_raster_and_shifted, safe_update_raster_bands
+from dl_modules.io_utils import safe_update_raster_bands, normalize_stack, save_histograms
 import os
 
 from ld_modules.las_to_file_creator import LasToFileCreator
@@ -29,7 +29,6 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
         metrics = ['count','mean','std','p25','p75','p95','max']
 
     width, height, col, row, x_s, y_s, transform = LasToFileCreator.get_raster_and_shifted(x, y, down_scale_factor, downscale)
-    if debug: print(f"[pc] Raster size {width}x{height}")
 
     df = pd.DataFrame({'row': row, 'col': col, 'z': np.asarray(z).astype(float)})
     # group by row,col
@@ -107,6 +106,13 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
     basename = os.path.splitext(os.path.basename(laz_path))[0]
     out_path = os.path.join(out_folder, basename + "_pc_metrics.tif")
     stack, names, transform = compute_pc_metrics(x, y, z, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics, debug=debug)
+
+    stack = normalize_stack(stack)
+
+    # Save histogram plots
+    hist_folder = os.path.join(out_folder, "histograms")
+    save_histograms(stack, names, hist_folder)
+
     if stack.shape[0] == 0:
         if debug: print("[pc] No metrics selected")
         return
