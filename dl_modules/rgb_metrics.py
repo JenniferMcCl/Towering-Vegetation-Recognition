@@ -11,10 +11,11 @@ from skimage import filters, measure
 from scipy.ndimage import generic_filter
 from typing import Dict, List, Tuple
 from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, normalize_stack, save_histograms, load_existing_stack, find_matching_mask
-from scipy.ndimage import binary_closing
 import rasterio
 import os
 from scipy.ndimage import binary_erosion
+from rasterio.transform import Affine
+from skimage.feature import structure_tensor
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
@@ -26,9 +27,15 @@ def save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: ra
     Saves the grayscale array to GeoTIFF, including CRS, NaN value handling, and appropriate band name.
     """
 
+    CUSTOM_NODATA = -32768
+
+    gray_array = np.where(gray_array == CUSTOM_NODATA, np.nan, gray_array)
     gray_array = LasToFileCreator.interpolate_nans_ground_values(gray_array, 5)
+
     nan_count = np.isnan(gray_array).sum()
     print(f"[gray] Remaining NaNs after interpolation: {nan_count}")
+
+    gray_array = np.where(np.isnan(gray_array), CUSTOM_NODATA, gray_array)
 
     with rasterio.open(
             output_name,
@@ -40,7 +47,7 @@ def save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: ra
             dtype=gray_array.dtype,
             crs=crs,
             transform=transform,
-            nodata=np.nan  # <- specify nodata here
+            nodata=CUSTOM_NODATA
     ) as dst:
         dst.write(gray_array, 1)  # write band 1
         dst.update_tags(1, description="Grayscale (normalized)")
@@ -65,6 +72,40 @@ def _to_gray(rgb: np.ndarray, gray_path: str, transform: rasterio.transform.Affi
     # Save grayscale to GeoTIFF
     path = save_gray_as_geotiff(gray, gray_path, transform, crs)
     return gray
+
+def compute_structure_tensor_orientation(gray_arr: np.ndarray) -> np.ndarray:
+    """
+    Computes dominant orientation from the structure tensor.
+    Returns angle in radians (-pi/2..pi/2).
+    """
+    Axx, Axy, Ayy = structure_tensor(gray_arr, sigma=1)
+    # Avoid division by zero
+    angle = 0.5 * np.arctan2(2 * Axy, Axx - Ayy)
+    return angle.astype(np.float32)
+
+def compute_bounding_box_elongation(gray_arr: np.ndarray, threshold: float = 0.2, min_size: int = 5) -> np.ndarray:
+    """
+    Computes bounding box elongation (major/minor axis ratio) for connected components
+    """
+    binary = gray_arr > threshold
+    labeled = measure.label(binary, connectivity=2)
+    props = measure.regionprops(labeled)
+    H, W = gray_arr.shape
+    elong_map = np.zeros((H, W), dtype=np.float32)
+    for p in props:
+        if p.area < min_size:
+            continue
+        coords = p.coords
+        if p.minor_axis_length > 0:
+            elong_map[coords[:,0], coords[:,1]] = p.major_axis_length / (p.minor_axis_length + 1e-9)
+    return elong_map
+
+def compute_local_variance(gray_arr: np.ndarray, window_size: int = 5) -> np.ndarray:
+    """
+    Computes local variance using a moving window
+    """
+    footprint = np.ones((window_size, window_size))
+    return generic_filter(gray_arr, np.var, footprint=footprint, mode='mirror').astype(np.float32)
 
 def compute_sobel_magnitude(rgb: np.ndarray, gray_arr: np.ndarray) -> np.ndarray:
     """
@@ -160,6 +201,18 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
     names = []
     H, W = rgb_arr.shape[1], rgb_arr.shape[2]
 
+    def _structure_tensor_orient():
+        return compute_structure_tensor_orientation(gray_arr)[np.newaxis, ...], 'structure_tensor_orient'
+
+    def _bounding_box_elongation():
+        return compute_bounding_box_elongation(gray_arr, threshold=options.get('cc_threshold', 0.2),
+                                               min_size=options.get('cc_min_size', 3))[
+            np.newaxis, ...], 'bbox_elongation'
+
+    def _local_variance():
+        w = options.get('local_std_window', 5)
+        return compute_local_variance(gray_arr, window_size=w)[np.newaxis, ...], f'local_variance_{w}'
+
     def _sobel_mag():
         print("[rgb] Computing Sobel magnitude")
         return compute_sobel_magnitude(rgb_arr, gray_arr)[np.newaxis, ...], 'sobel_mag'
@@ -182,12 +235,18 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
         future_map = {}
         if options.get('sobel', True):
             future_map[executor.submit(_sobel_mag)] = 'sobel_mag'
-        if options.get('sobel_dir', False):
+        if options.get('sobel_dir', True):
             future_map[executor.submit(_sobel_dir)] = 'sobel_dir'
         if options.get('local_std', True):
             future_map[executor.submit(_local_std)] = 'local_std'
-        if options.get('cc_shape', False):
+        if options.get('cc_shape', True):
             future_map[executor.submit(_cc_shape)] = 'cc_shape'
+        if options.get('structure_tensor', True):
+            future_map[executor.submit(_structure_tensor_orient)] = 'structure_tensor'
+        if options.get('bbox_elongation', True):
+            future_map[executor.submit(_bounding_box_elongation)] = 'bbox_elongation'
+        if options.get('local_variance', True):
+            future_map[executor.submit(_local_variance)] = 'local_variance'
 
         for future in as_completed(future_map):
             result = future.result()
@@ -217,6 +276,14 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
     arr, transform, ob = read_raster_bands(geotiff_path)
     crs_obj, descs = ob
 
+    # remove top row (row 0) and rightmost column (last column)
+    arr = arr[:, 1:, :-1]
+    pixel_size_y = transform.e  # should be negative
+    transform = Affine(
+        transform.a, transform.b, transform.c,
+        transform.d, transform.e, transform.f - pixel_size_y
+    )
+
     if arr.shape[0] >= 3:
         rgb = arr[:3].astype(np.float32)
     else:
@@ -236,7 +303,6 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
         print(f"[rgb] Mask loaded: {mask_path}, shape={mask_arr.shape}")
 
     mask_arr = binary_erosion(mask_arr, structure=np.ones((3,3)))
-    gray_array = gray_array[:-1, :-1]
 
     # Apply mask to grayscale
     gray_array = np.where(mask_arr, gray_array, np.nan)
