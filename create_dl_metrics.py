@@ -9,6 +9,7 @@ import argparse
 from joblib import Parallel, delayed
 from dl_modules.rgb_metrics import process_rgb_raster
 from dl_modules.pc_metrics import process_point_cloud
+from dl_modules.hdbscan_to_raster import rasterize_vector_metrics
 
 DEFAULT_RGB_OPTIONS = {
     'sobel': True,
@@ -18,8 +19,11 @@ DEFAULT_RGB_OPTIONS = {
     'structure_tensor': True,
     'cc_shape': True,
     'cc_threshold': 0.2,
-    'cc_min_size': 5
+    'cc_min_size': 3,
+    'bbox_elongation': True,
+    'local_variance': True
 }
+
 DEFAULT_PC_METRICS = ['count','mean','std','p25','p75','p95','max','density']
 
 INPUT_LAZ_FOLDER = "/data/mcclelland/db_data/data/norm/"
@@ -42,7 +46,7 @@ def process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_optio
         print(f"[main] Error processing PC for {basename}: {e}")
     print(f"[main] Finished {basename}")
 
-def main(n_jobs=4, use_gpu_interp=False):
+def create_rgb_ras_metrics(n_jobs=4, use_gpu_interp=False):
     os.makedirs(OUTPUT_RGB_METRICS_FOLDER, exist_ok=True)
     os.makedirs(OUTPUT_PC_METRICS_FOLDER, exist_ok=True)
     # find files
@@ -65,11 +69,24 @@ def main(n_jobs=4, use_gpu_interp=False):
             print(f"Skipping {r} — no matching LAS file found.")
 
     print(f"[main] Found {len(pairs)} pairs, launching {n_jobs} jobs")
-    #Parallel(n_jobs=n_jobs)(delayed(process_pair)(r, l, out_rgb, out_pc, DEFAULT_RGB_OPTIONS, MASK_FOLDER, DEFAULT_PC_METRICS, use_gpu_interp) for r, l in pairs)
+    Parallel(n_jobs=n_jobs)(delayed(process_pair)(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp) for r, l in pairs)
 
-    for r, l in pairs:
-        process_pair(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp)
+    #for r, l in pairs:
+    #    process_pair(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp)
+
+def create_vec_metrics():
+    path_to_polys = "/data/mcclelland/processed/db_data/data/hdbscan_polys/"
+    path_to_lines = "/data/mcclelland/processed/db_data/data/hdbscan_lines/"
+    path_to_masks = "/data/mcclelland/processed/db_data/data/mask/"
+    output_folder = "/data/mcclelland/processed/dl_metrics/vector/"
+
+    rasterize_vector_metrics(path_to_polys,
+                                 path_to_lines,
+                                 path_to_masks,
+                                 output_folder)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    main(n_jobs=8, use_gpu_interp=False)
+    #create_rgb_ras_metrics(n_jobs=8, use_gpu_interp=False)
+    create_vec_metrics()
