@@ -15,22 +15,24 @@ This pipeline preprocesses **LiDAR (.laz) and multispectral RGB+VI GeoTIFFs** to
 
 ## Purpose
 
-We compute **structural**, **textural**, and **LiDAR-derived height statistics** that help discriminate vegetation **by geometry & canopy behavior**, not just raw RGB.  
+We compute **structural**, **textural**, **LiDAR-derived height statistics**, and **vector-based polygon/line metrics** that help discriminate vegetation **by geometry, canopy behavior, and spatial patterns**, not just raw RGB.  
 The output is a **raster with selectable bands** used as **DL training input** (e.g., UNet, SegFormer).
 
 ---
 
 ## RGB-DERIVED STRUCTURE METRICS
 
+The RGB metrics are calculated from the multispectral GeoTIFF bands and include **edge detection, texture, connected components, and structure tensor analysis**.
+
 ### Sobel Edge Magnitude
 
 **Purpose:** Detect edges for field texture, row patterns, or canopy boundaries.  
-**Calculation:**
 
 ```python
 G = sqrt((∂I/∂x)**2 + (∂I/∂y)**2)
 ```
 
+- Captures abrupt changes in intensity  
 - **Crops** → parallel edges (rows)  
 - **Forests** → noisy, diffuse  
 - **Orchards** → isolated circular blobs  
@@ -48,7 +50,6 @@ Orchard →  O   O   O
 ### Sobel Edge Direction
 
 **Purpose:** Detect orientation of edges (helps separate aligned vineyards from random orchards).  
-**Calculation:**
 
 ```python
 theta = arctan2(∂I/∂y, ∂I/∂x)
@@ -58,15 +59,15 @@ theta = arctan2(∂I/∂y, ∂I/∂x)
 
 ---
 
-### Local Texture Variance (Sliding Window)
+### Local Texture Variance / Standard Deviation
 
 **Purpose:** Capture roughness or uniformity in the canopy.  
-**Calculation for window W×W:**
 
 ```python
 sigma^2 = (1/N) * sum((I - mean(I))**2)
 ```
 
+- **Window size:** `local_std_window` (default 5×5)  
 - **Low variance** → uniform crop fields  
 - **Medium variance** → orchards  
 - **High variance** → forests / hedgerows  
@@ -81,16 +82,21 @@ Forest:     ~~~^^~~^^~~
 
 ---
 
-### Connected Component Size & Roundness
+### Structure Tensor Metrics
+
+**Purpose:** Analyze local orientation and anisotropy of textures.  
+- Computes eigenvalues of the **structure tensor** in local windows.  
+- Highlights row patterns in crops or directional hedgerows.  
+
+---
+
+### Connected Component Shape & Roundness
 
 **Purpose:** Detect individual blobs (trees) and their shape.  
-**Binary thresholding:**
 
 ```python
 binary_mask = gray_arr > cc_threshold
 ```
-
-**Compute size and roundness:**
 
 ```python
 area = number_of_pixels_in_component
@@ -110,11 +116,20 @@ Orchard:    O  O  O
 Hedgerow:  ========
 ```
 
+- **Filters:** `cc_min_size` to remove tiny blobs, `bbox_elongation` for elongated structures  
+
 ---
 
-## LiDAR POINT CLOUD HEIGHT METRICS (per pixel or local window)
+### Local Variance
 
-### Max / Mean / Std
+- Computes variance within sliding windows for **texture irregularity**  
+- Complementary to `local_std`  
+
+---
+
+## LiDAR POINT CLOUD HEIGHT METRICS
+
+- **Max / Mean / Std**
 
 ```python
 z_max = max(z_i)
@@ -122,29 +137,19 @@ z_mean = mean(z_i)
 z_std = std(z_i)
 ```
 
-- Captures canopy height and roughness  
-- Useful for distinguishing **tall forest vs. crops vs. shrubs**
-
-### Percentiles (P25, P50, P75, P95)
+- **Percentiles**  
 
 ```python
 P25, P50, P75, P95 = np.percentile(z_i, [25, 50, 75, 95])
 ```
 
-- **Tall forest** → high P95  
-- **Hedgerows** → mid P95, narrow footprint  
-- **Crops** → low values  
-
-### Density per pixel
+- **Density per pixel**  
 
 ```python
 D = number_of_points / pixel_area
 ```
 
-- **Hedgerows** → narrow dense bands  
-- **Orchards** → isolated dense clusters  
-
-### Coordinate calculation (rasterization)
+- Coordinates mapped to raster:
 
 ```python
 x_cell = x_min + c * res
@@ -155,12 +160,84 @@ Where `(r, c)` are row/col indices, `res` = pixel size.
 
 ---
 
-## Optional NaN Interpolation
+## VECTOR METRICS (POLYGONS, LINES, WATERSHED)
 
-- **Method:** 3×3 mean filter (PyTorch `conv2d`)  
-- **Scope:** Only fills small holes inside valid regions  
-- **Benefit:** Prevents filling empty zones (void land)  
-- GPU-accelerated  
+### Polygon Metrics
+
+- **Area:**  
+```python
+area = polygon.area
+```
+- **Point Count:** number of sampled points inside polygon  
+- **Bounding Box Width/Height:**  
+```python
+width = maxx - minx
+height = maxy - miny
+```
+- **Mask:** binary raster (1 inside polygon, 0 outside)
+
+---
+
+### Line Metrics
+
+- **Length:**  
+```python
+length = sum(segment_lengths)
+```
+- **Orientation:**  
+```python
+angle = degrees(atan2(y_end - y_start, x_end - x_start))
+```
+- **Mask:** binary raster (1 along line, 0 elsewhere)
+
+---
+
+### Watershed Polygons (Plant/Growth Points)
+
+- **Area:**  
+```python
+area = polygon.area
+```
+- **Scaled Height:**  
+```python
+scaled_height = (height - min_height) / (max_height - min_height)
+```
+- **Mask:** binary raster (1 inside polygon, 0 outside)  
+- Pixels outside any vector shape are set to **custom no-data value** (default -9999)  
+
+---
+
+## BAND TABLE
+
+| Source       | Band | Metric / Name                  | Unit / Notes                         |
+|-------------|------|--------------------------------|-------------------------------------|
+| RGB         | 1    | Sobel Magnitude                | edge strength                        |
+| RGB         | 2    | Sobel Direction                | degrees                              |
+| RGB         | 3    | Local Std / Texture            | intensity variance                   |
+| RGB         | 4    | Structure Tensor (eigenval1)  | anisotropy                           |
+| RGB         | 5    | Structure Tensor (eigenval2)  | anisotropy                           |
+| RGB         | 6    | Connected Component Area       | pixels                               |
+| RGB         | 7    | Connected Component Roundness  | 4π*area/perimeter²                    |
+| RGB         | 8    | Bounding Box Elongation        | width/height ratio                    |
+| LiDAR       | 1    | Max Height                     | meters                               |
+| LiDAR       | 2    | Mean Height                    | meters                               |
+| LiDAR       | 3    | Std Height                     | meters                               |
+| LiDAR       | 4    | P25                            | meters                               |
+| LiDAR       | 5    | P50                            | meters                               |
+| LiDAR       | 6    | P75                            | meters                               |
+| LiDAR       | 7    | P95                            | meters                               |
+| LiDAR       | 8    | Point Density                  | points/m²                             |
+| Vector      | 1    | Polygon Area                   | m²                                   |
+| Vector      | 2    | Polygon Point Count            | count                                |
+| Vector      | 3    | Polygon Width                  | meters                               |
+| Vector      | 4    | Polygon Height                 | meters                               |
+| Vector      | 5    | Line Length                    | meters                               |
+| Vector      | 6    | Line Orientation               | degrees                              |
+| Vector      | 7    | Polygon Mask                   | binary                               |
+| Vector      | 8    | Line Mask                      | binary                               |
+| Vector      | 9    | Watershed Area                 | m²                                   |
+| Vector      | 10   | Watershed Scaled Height        | scaled 0–1                           |
+| Vector      | 11   | Watershed Mask                 | binary                               |
 
 ---
 
@@ -169,8 +246,10 @@ Where `(r, c)` are row/col indices, `res` = pixel size.
 ```python
 INPUT_LAZ_FOLDER = "/ABSOLUTE/PATH/TO/laz/"
 INPUT_RGB_FOLDER = "/ABSOLUTE/PATH/TO/rgb_geotiff/"
+INPUT_WATERSHED_FOLDER = "/ABSOLUTE/PATH/TO/watershed_geojson/"
 OUTPUT_PC_METRICS_FOLDER = "/ABSOLUTE/PATH/TO/output/pc/"
 OUTPUT_RGB_METRICS_FOLDER = "/ABSOLUTE/PATH/TO/output/rgb/"
+OUTPUT_VECTOR_METRICS_FOLDER = "/ABSOLUTE/PATH/TO/output/vector/"
 ```
 
 Run:
@@ -178,6 +257,4 @@ Run:
 ```bash
 python main.py
 ```
-
-
 
