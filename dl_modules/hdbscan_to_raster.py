@@ -53,32 +53,46 @@ def _dilate_mask(mask: np.ndarray, iterations: int = 1):
     dil = binary_dilation(mask.astype(bool), structure=struct, iterations=iterations)
     return dil.astype(np.uint8)
 
+def polygon_oriented_dims(geom):
+    """
+    Compute oriented width and height of a polygon using PCA.
+    Returns (width, height) along principal axes.
+    """
+    coords = np.array(geom.exterior.coords)
+    # center the points
+    coords_centered = coords - coords.mean(axis=0)
+    # covariance and eigen decomposition
+    cov = np.cov(coords_centered.T)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    # eigvals sorted ascending, so width = sqrt(larger), height = sqrt(smaller)
+    width = np.sqrt(eigvals[1]) * 2  # factor 2 because eigvals are var, not full range
+    height = np.sqrt(eigvals[0]) * 2
+    return float(width), float(height)
 
 def create_metrics(tile_id: str,
                    poly_file: str,
-                   line_file: str,
-                   watershed_file: str,
+                   line_file: Optional[str],
+                   watershed_file: Optional[str],
                    mask_folder: str,
                    output_folder: str,
                    dilation_iters: int = DILATION_ITERS_DEFAULT,
                    scale_watershed: bool = True,
+                   nodata_value: float = np.nan,
                    debug: bool = True):
     """
-    Create per-tile rasterized vector metrics:
-    Output bands (indexed 0..10):
-      0: polygon_area_m2
-      1: polygon_point_count
-      2: polygon_length_m  (if applicable, else 0) -- kept for compatibility (was polygon_length previously)
-      3: polygon_width_bb_m
-      4: line_length_m
-      5: line_orientation_deg
-      6: mask_polygon (0/1)
-      7: mask_line (0/1)
-      8: watershed_area_m2
-      9: watershed_height_scaled (0..1 by default)
-     10: mask_watershed (0/1)
-
-    Note: polygon_point_count expects property 'point_count' to exist in polygon geojson features.
+    Create per-tile rasterized vector metrics with proper band order and nodata handling.
+    Band order:
+      1: polygon_area_m2
+      2: polygon_point_count
+      3: polygon_length_m
+      4: polygon_width_bb_m
+      5: line_length_m
+      6: line_orientation_deg
+      7: mask_polygon
+      8: mask_line
+      9: watershed_area_m2
+      10: watershed_height_scaled
+      11: mask_watershed
     """
 
     if debug:
@@ -98,10 +112,10 @@ def create_metrics(tile_id: str,
         if debug:
             print(f"[DEBUG] mask loaded: {mask_path}  size={width}x{height}  crs={crs}")
 
-    # Prepare bands (11)
-    bands = np.zeros((11, height, width), dtype=np.float32)
+    # Prepare bands with nodata
+    bands = np.full((11, height, width), nodata_value, dtype=np.float32)
 
-    # --- POLYGONS (main polygons) ---
+    # --- POLYGONS ---
     try:
         with open(poly_file, 'r') as f:
             poly_gj = json.load(f)
@@ -110,203 +124,183 @@ def create_metrics(tile_id: str,
             print(f"[DEBUG] {len(poly_feats)} polygons loaded from {poly_file}")
     except Exception as e:
         print(f"[ERROR] reading polygon file {poly_file}: {e}")
-        return
+        poly_feats = []
 
-    polygons = []
-    areas = []
-    point_counts = []
-    widths = []
-    heights_arr = []
-    # polygon_length field previously used in other code; keep 0 if not used
-    polygon_lengths = []
+    if poly_feats:
+        polygons, areas, point_counts, widths, heights_arr, polygon_lengths = [], [], [], [], [], []
+        for feat in poly_feats:
+            geom = shape(feat['geometry'])
+            polygons.append(geom)
+            areas.append(float(geom.area))
+            w, h = polygon_oriented_dims(geom)
+            widths.append(w)
+            heights_arr.append(h)
+            polygon_lengths.append(max(w, h))
 
-    for feat in poly_feats:
-        geom = shape(feat['geometry'])
-        polygons.append(geom)
-        areas.append(float(geom.area))
-        # point_count may be missing -> fallback to 0
-        pc = feat.get('properties', {}).get('point_count', 0)
-        point_counts.append(float(pc))
-        minx, miny, maxx, maxy = geom.bounds
-        widths.append(float(maxx - minx))
-        heights_arr.append(float(maxy - miny))
-        # polygon length: use max axis from bounding box as length
-        polygon_lengths.append(float(max(maxx - minx, maxy - miny)))
-
-    # Rasterize polygon mask once
-    if len(polygons) > 0:
-        if debug: print("[DEBUG] Rasterizing polygon mask")
+        # Rasterize polygon mask
         poly_mask = rasterize([(p, 1) for p in polygons],
                                out_shape=(height, width),
                                transform=transform,
                                fill=0,
                                dtype=np.uint8)
-        # dilate mask to avoid lost small polygons
         poly_mask = _dilate_mask(poly_mask, iterations=dilation_iters)
         bands[6] = poly_mask.astype(np.float32)
 
-        # Burn values: iterate polygons but assign where band is still zero (first-wins)
-        area_band = np.zeros((height, width), dtype=np.float32)
-        pc_band = np.zeros((height, width), dtype=np.float32)
-        width_band = np.zeros((height, width), dtype=np.float32)
-        height_band = np.zeros((height, width), dtype=np.float32)
-        length_band_poly = np.zeros((height, width), dtype=np.float32)
+        # Burn polygon attributes
+        def burn_polygon_attr(attr_list, band_idx):
+            band = np.full((height, width), nodata_value, dtype=np.float32)
+            for geom, val in zip(polygons, attr_list):
+                # handle MultiPolygon
+                geoms_to_raster = [geom]
+                if geom.geom_type == "MultiPolygon":
+                    geoms_to_raster = list(geom.geoms)
+                for g in geoms_to_raster:
+                    mask_i = rasterize([(g, 1)], out_shape=(height, width),
+                                       transform=transform, fill=0, dtype=np.uint8)
+                    if dilation_iters > 0:
+                        mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
+                    # use val, not attr_list[i]
+                    band = _safe_assign_band(band, mask_i, val)
+            bands[band_idx] = band
 
-        if debug: print("[DEBUG] Burning polygon attributes into bands (safe assignment)")
-        for i, geom in enumerate(polygons):
-            mask_i = rasterize([(geom, 1)], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
-            if dilation_iters > 0:
-                mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
-            # assign only where band is still zero (avoid overwriting)
-            area_band = _safe_assign_band(area_band, mask_i, areas[i])
-            pc_band = _safe_assign_band(pc_band, mask_i, point_counts[i])
-            width_band = _safe_assign_band(width_band, mask_i, widths[i])
-            height_band = _safe_assign_band(height_band, mask_i, heights_arr[i])
-            length_band_poly = _safe_assign_band(length_band_poly, mask_i, polygon_lengths[i])
-
-        # store into bands (we chose layout to be compatible with previous)
-        bands[0] = area_band
-        bands[1] = pc_band
-        bands[2] = length_band_poly
-        bands[3] = width_band
-
+        burn_polygon_attr(areas, 0)
+        burn_polygon_attr(point_counts, 1)
+        burn_polygon_attr(polygon_lengths, 2)
+        burn_polygon_attr(widths, 3)
     else:
-        if debug:
-            print("[DEBUG] No polygons found - polygon bands remain zero")
+        if debug: print("[DEBUG] No polygons found")
 
     # --- LINES ---
-    try:
-        with open(line_file, 'r') as f:
-            line_gj = json.load(f)
-        line_feats = line_gj.get('features', [])
-        if debug:
-            print(f"[DEBUG] {len(line_feats)} lines loaded from {line_file}")
-    except Exception as e:
-        print(f"[ERROR] reading line file {line_file}: {e}")
-        return
-
-    lines = []
-    line_lengths = []
-    orientations = []
-    for feat in line_feats:
-        geom = shape(feat['geometry'])
-        lines.append(geom)
-        line_lengths.append(float(geom.length))
-        # compute orientation from endpoints (fallback if multi-segment)
+    if line_file is not None and os.path.exists(line_file):
         try:
-            coords = list(geom.coords)
-            dx = coords[-1][0] - coords[0][0]
-            dy = coords[-1][1] - coords[0][1]
-            angle_deg = float(degrees(atan2(dy, dx)))
-        except Exception:
-            angle_deg = 0.0
-        orientations.append(angle_deg)
+            with open(line_file, 'r') as f:
+                line_gj = json.load(f)
+            line_feats = line_gj.get('features', [])
+            if debug:
+                print(f"[DEBUG] {len(line_feats)} lines loaded from {line_file}")
+        except Exception as e:
+            print(f"[ERROR] reading line file {line_file}: {e}")
+            line_feats = []
 
-    if len(lines) > 0:
-        if debug: print("[DEBUG] Rasterizing line mask")
-        line_mask = rasterize([(l, 1) for l in lines], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
-        line_mask = _dilate_mask(line_mask, iterations=dilation_iters)
-        bands[7] = line_mask.astype(np.float32)
+        if line_feats:
+            lines, line_lengths, orientations = [], [], []
+            for feat in line_feats:
+                geom = shape(feat['geometry'])
+                lines.append(geom)
+                line_lengths.append(float(geom.length))
+                # orientation from endpoints
+                try:
+                    coords = list(geom.coords)
+                    dx = coords[-1][0] - coords[0][0]
+                    dy = coords[-1][1] - coords[0][1]
+                    orientations.append(float(degrees(atan2(dy, dx))))
+                except Exception:
+                    orientations.append(0.0)
 
-        length_band = np.zeros((height, width), dtype=np.float32)
-        orient_band = np.zeros((height, width), dtype=np.float32)
-        if debug: print("[DEBUG] Burning line attributes into bands (safe assignment)")
-        for i, geom in enumerate(lines):
-            mask_i = rasterize([(geom, 1)], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
-            if dilation_iters > 0:
-                mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
-            length_band = _safe_assign_band(length_band, mask_i, line_lengths[i])
-            orient_band = _safe_assign_band(orient_band, mask_i, orientations[i])
-        bands[4] = length_band
-        bands[5] = orient_band
+            # Rasterize line mask
+            line_mask = rasterize([(l, 1) for l in lines], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
+            line_mask = _dilate_mask(line_mask, iterations=dilation_iters)
+            bands[7] = line_mask.astype(np.float32)
+
+            # Burn line attributes
+            def burn_line_attr(attr_list, band_idx):
+                band = np.full((height, width), nodata_value, dtype=np.float32)
+                for i, geom in enumerate(lines):
+                    mask_i = rasterize([(geom, 1)], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
+                    if dilation_iters > 0:
+                        mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
+                    band = _safe_assign_band(band, mask_i, attr_list[i])
+                bands[band_idx] = band
+
+            burn_line_attr(line_lengths, 4)
+            burn_line_attr(orientations, 5)
+        else:
+            if debug: print("[DEBUG] No lines found")
     else:
-        if debug: print("[DEBUG] No lines found - line bands remain zero")
+        if debug: print("[DEBUG] No line file provided or not found")
 
-    # --- WATERSHED polygons (additional folder) ---
+    # --- WATERSHED ---
     if watershed_file is not None and os.path.exists(watershed_file):
         try:
             with open(watershed_file, 'r') as f:
                 wat_gj = json.load(f)
             wat_feats = wat_gj.get('features', [])
             if debug:
-                print(f"[DEBUG] {len(wat_feats)} watershed polygons loaded from {watershed_file}")
+                print(f"[DEBUG] {len(wat_feats)} watershed polygons loaded")
         except Exception as e:
             print(f"[ERROR] reading watershed file {watershed_file}: {e}")
             wat_feats = []
 
-        wat_polys = []
-        wat_areas = []
-        wat_heights = []
-        for feat in wat_feats:
-            geom = shape(feat['geometry'])
-            wat_polys.append(geom)
-            wat_areas.append(float(geom.area))
-            # property name 'height' as in your example
-            h = feat.get('properties', {}).get('height', None)
-            if h is None:
-                h = 0.0
-            wat_heights.append(float(h))
+        if wat_feats:
+            wat_polys, wat_areas, wat_heights = [], [], []
+            for feat in wat_feats:
+                geom = shape(feat['geometry'])
+                wat_polys.append(geom)
+                wat_areas.append(float(geom.area))
+                h = feat.get('properties', {}).get('height', 0.0)
+                wat_heights.append(float(h))
 
-        if len(wat_polys) > 0:
-            if debug: print("[DEBUG] Rasterizing watershed mask")
             wat_mask = rasterize([(p, 1) for p in wat_polys], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
             wat_mask = _dilate_mask(wat_mask, iterations=dilation_iters)
-            bands[10] = wat_mask.astype(np.float32)  # mask_watershed
+            bands[10] = wat_mask.astype(np.float32)
 
-            # burn values safely
-            wat_area_band = np.zeros((height, width), dtype=np.float32)
-            wat_height_band_raw = np.zeros((height, width), dtype=np.float32)
-            if debug: print("[DEBUG] Burning watershed attributes")
+            # burn watershed attributes
+            wat_area_band = np.full((height, width), nodata_value, dtype=np.float32)
+            wat_height_band = np.full((height, width), nodata_value, dtype=np.float32)
+
             for i, geom in enumerate(wat_polys):
                 mask_i = rasterize([(geom, 1)], out_shape=(height, width), transform=transform, fill=0, dtype=np.uint8)
                 if dilation_iters > 0:
                     mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
                 wat_area_band = _safe_assign_band(wat_area_band, mask_i, wat_areas[i])
-                wat_height_band_raw = _safe_assign_band(wat_height_band_raw, mask_i, wat_heights[i])
+                wat_height_band = _safe_assign_band(wat_height_band, mask_i, wat_heights[i])
 
-            # Scale watershed heights into a normalized range if requested
-            if scale_watershed:
-                # simple min-max scaling to [WATERSHED_SCALE_MIN, WATERSHED_SCALE_MAX]
-                valid_vals = wat_height_band_raw[wat_height_band_raw > 0.0]
-                if valid_vals.size > 0:
-                    vmin = float(valid_vals.min())
-                    vmax = float(valid_vals.max())
-                    if vmax > vmin:
-                        scaled = (wat_height_band_raw - vmin) / (vmax - vmin)
-                        scaled = scaled * (WATERSHED_SCALE_MAX - WATERSHED_SCALE_MIN) + WATERSHED_SCALE_MIN
-                    else:
-                        scaled = np.where(wat_height_band_raw > 0.0, 0.5 * (WATERSHED_SCALE_MIN + WATERSHED_SCALE_MAX), 0.0)
+            # scale height to 0..1
+            valid_vals = wat_height_band[wat_height_band > 0]
+            if valid_vals.size > 0:
+                vmin = float(valid_vals.min())
+                vmax = float(valid_vals.max())
+                if vmax > vmin:
+                    wat_height_scaled = (wat_height_band - vmin) / (vmax - vmin)
                 else:
-                    scaled = np.zeros_like(wat_height_band_raw)
-                bands[9] = scaled.astype(np.float32)
-            else:
-                bands[9] = wat_height_band_raw.astype(np.float32)
+                    wat_height_scaled = np.where(wat_height_band > 0, 0.5, 0.0)
+                wat_height_band = wat_height_scaled
 
-            bands[8] = wat_area_band.astype(np.float32)
+            bands[8] = wat_area_band
+            bands[9] = wat_height_band
         else:
-            if debug: print("[DEBUG] No watershed polygons found - watershed bands remain zero")
+            if debug: print("[DEBUG] No watershed polygons found")
     else:
-        if debug:
-            print(f"[DEBUG] No watershed file provided or not found for {tile_id}")
+        if debug: print("[DEBUG] No watershed file provided or not found")
 
-    # --- Final checks and save ---
-    out_file = os.path.join(output_folder, f"{tile_id}_vector_metrics.tif")
+    # --- Write output ---
     os.makedirs(output_folder, exist_ok=True)
+    out_file = os.path.join(output_folder, f"{tile_id}_vector_metrics.tif")
 
-    # sanity: if everything is zeros, warn
-    if np.all(bands == 0):
-        print(f"[WARN] All bands are zero for tile {tile_id} — check inputs (poly/line/watershed) and CRS/bounds")
-
-    # write
-    if debug:
-        print(f"[INFO] Writing output to {out_file}")
+    if debug: print(f"[INFO] Writing output to {out_file}")
     with rasterio.open(out_file, 'w', driver='GTiff',
-                       height=height, width=width, count=bands.shape[0],
-                       dtype=bands.dtype, crs=crs, transform=transform) as dst:
+                       height=height, width=width, count=11,
+                       dtype=bands.dtype, crs=crs, transform=transform,
+                       nodata=nodata_value) as dst:
         dst.write(bands)
+        # optional: add band descriptions
+        band_descriptions = [
+            "polygon_area_m2",
+            "polygon_point_count",
+            "polygon_length_m",
+            "polygon_width_bb_m",
+            "line_length_m",
+            "line_orientation_deg",
+            "mask_polygon",
+            "mask_line",
+            "watershed_area_m2",
+            "watershed_height_scaled",
+            "mask_watershed"
+        ]
+        for i, desc in enumerate(band_descriptions):
+            dst.set_band_description(i + 1, desc)
 
-    if debug:
-        print(f"[INFO] Finished tile {tile_id} -> {out_file}")
+    if debug: print(f"[INFO] Finished tile {tile_id} -> {out_file}")
 
 
 def rasterize_vector_metrics(polygon_folder: str,
