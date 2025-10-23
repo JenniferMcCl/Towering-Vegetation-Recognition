@@ -77,11 +77,13 @@ def create_rgb_ras_metrics(n_jobs=4, use_gpu_interp=False):
 def create_vec_metrics():
     path_to_polys = "/data/mcclelland/processed/db_data/data/hdbscan_polys/"
     path_to_lines = "/data/mcclelland/processed/db_data/data/hdbscan_lines/"
+    path_to_watershed = "/data/mcclelland/processed/db_data/data/hdbscan_lines/"
     path_to_masks = "/data/mcclelland/processed/db_data/data/mask/"
     output_folder = "/data/mcclelland/processed/dl_metrics/vector/"
 
     rasterize_vector_metrics(path_to_polys,
                                  path_to_lines,
+                             path_to_watershed,
                                  path_to_masks,
                                  output_folder)
 
