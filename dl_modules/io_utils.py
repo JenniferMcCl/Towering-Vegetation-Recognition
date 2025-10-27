@@ -55,7 +55,8 @@ def save_raster_bands(path: str, arr: np.ndarray, transform: rasterio.Affine, cr
         count=bands,
         dtype=dtype,
         transform=transform,
-        crs=crs
+        crs=crs,
+        nodata=-32768
     ) as dst:
         dst.write(arr)
         if descriptions:
@@ -104,20 +105,31 @@ def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: L
         if debug: print(f"[io] Creating new raster {path} with {new_bands.shape[0]} bands")
         save_raster_bands(path, new_bands, transform, crs, dtype=dtype, descriptions=new_band_names)
 
-def normalize_stack(stack: np.ndarray) -> np.ndarray:
+def normalize_stack(stack: np.ndarray, nodata: float = -32768) -> np.ndarray:
     """
-    Normalize each band in a stack to [0, 1].
+    Normalize each band in a stack to [0, 1], excluding a custom nodata value.
     stack: (bands, H, W)
     """
     norm_stack = np.empty_like(stack, dtype=np.float32)
+
     for i in range(stack.shape[0]):
         band = stack[i]
-        band_min, band_max = np.nanmin(band), np.nanmax(band)
-        if band_max > band_min:
-            norm_stack[i] = (band - band_min) / (band_max - band_min)
+        mask = band != nodata                  # <- exclude nodata from stats
+        valid = band[mask]
+
+        if valid.size > 0:                     # if any valid values exist
+            vmin, vmax = valid.min(), valid.max()
+            if vmax > vmin:
+                norm = (band - vmin) / (vmax - vmin)
+                norm[~mask] = nodata           # restore nodata, or could use np.nan
+                norm_stack[i] = norm
+            else:
+                norm_stack[i] = band.astype(np.float32)  # constant band
         else:
-            norm_stack[i] = band  # if constant, keep as is
+            norm_stack[i] = band.astype(np.float32)      # fully nodata band
+
     return norm_stack
+
 
 
 def save_histograms(stack: np.ndarray, names: list, out_folder: str, tile_id):
