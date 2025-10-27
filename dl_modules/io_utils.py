@@ -120,7 +120,7 @@ def normalize_stack(stack: np.ndarray) -> np.ndarray:
     return norm_stack
 
 
-def save_histograms(stack: np.ndarray, names: list, out_folder: str):
+def save_histograms(stack: np.ndarray, names: list, out_folder: str, tile_id):
     os.makedirs(out_folder, exist_ok=True)
     for i, name in enumerate(names):
         plt.figure(figsize=(4,3))
@@ -129,7 +129,7 @@ def save_histograms(stack: np.ndarray, names: list, out_folder: str):
         plt.xlabel('Value')
         plt.ylabel('Count')
         plt.tight_layout()
-        plot_path = os.path.join(out_folder, f"{name}.png")
+        plot_path = os.path.join(out_folder, f"{tile_id}_{name}.png")
         plt.savefig(plot_path, dpi=150)
         plt.close()
 

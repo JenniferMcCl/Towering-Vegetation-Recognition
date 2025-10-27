@@ -290,7 +290,8 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
         rgb = np.tile(arr[0:1].astype(np.float32), (3,1,1))
 
     # Save grayscale
-    gray_filename = os.path.splitext(os.path.basename(geotiff_path))[0] + "_gray.tif"
+    basename = os.path.splitext(os.path.basename(geotiff_path))[0]
+    gray_filename = os.path.splitext(basename + "_gray.tif")
     gray_path = os.path.join(out_folder, "gray", gray_filename)
     os.makedirs(os.path.dirname(gray_path), exist_ok=True)
     gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
@@ -322,14 +323,11 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
         stack, names = load_existing_stack(out_path)
     else:
         stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
-
-        # Optional: normalize metrics before saving
-        if options.get('normalize_metrics', True):
-            stack = normalize_stack(stack)
+        stack = normalize_stack(stack)
 
     # Save histogram plots
     hist_folder = os.path.join(out_folder, "histograms")
-    save_histograms(stack, names, hist_folder)
+    save_histograms(stack, names, hist_folder, basename)
 
     if stack.shape[0] == 0:
         if debug:

@@ -1,4 +1,3 @@
-# fixed_vector_metrics.py
 """
 Rasterize polygon/line/watershed GeoJSONs into a multi-band GeoTIFF
 with a strict band ordering and robust nodata handling.
@@ -13,7 +12,8 @@ from rasterio.features import rasterize
 from shapely.geometry import shape, mapping, Polygon, MultiPolygon, LineString, MultiLineString
 import json
 from math import atan2, degrees
-from scipy.ndimage import binary_dilation
+from scipy.ndimage import binary_dilation, distance_transform_edt
+from dl_modules.io_utils import normalize_stack, save_histograms
 
 # ---------- CONFIG ----------
 DILATION_ITERS_DEFAULT = 1
@@ -60,6 +60,43 @@ def _dilate_mask(mask: np.ndarray, iterations: int = 1):
     struct = np.ones((3, 3), dtype=bool)
     dil = binary_dilation(mask.astype(bool), structure=struct, iterations=iterations)
     return dil.astype(np.uint8)
+
+
+def fill_mask_nearest(mask: np.ndarray, values: np.ndarray, nodata_value: float) -> np.ndarray:
+    """
+    Fill a raster (values) at nodata positions with the nearest non-nodata pixel using distance transform.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        Boolean mask of valid pixels (True = valid, False = nodata)
+    values : np.ndarray
+        Float array with nodata_value marking missing pixels
+    nodata_value : float
+        The nodata value in 'values'
+
+    Returns
+    -------
+    filled : np.ndarray
+        Array with nodata pixels replaced by nearest valid value
+    """
+    # Identify valid pixels
+    if np.isnan(nodata_value):
+        valid_mask = ~np.isnan(values)
+    else:
+        valid_mask = values != nodata_value
+
+    if np.any(valid_mask):
+        # distance transform on inverted valid_mask
+        distances, indices = distance_transform_edt(~valid_mask, return_indices=True)
+        # map all positions to nearest valid value
+        filled = values[indices[0], indices[1]]
+        # keep original valid values intact
+        filled[valid_mask] = values[valid_mask]
+        return filled
+    else:
+        # nothing to fill
+        return values.copy()
 
 
 def polygon_oriented_dims(geom: Polygon) -> Tuple[float, float]:
@@ -201,66 +238,97 @@ def create_metrics(tile_id: str,
             except Exception:
                 continue
 
+        # --- Vectorized polygon block ---
         if len(polygons) > 0:
-            # polygon mask
             try:
-                poly_mask = rasterize([(p, 1) for p in polygons],
-                                      out_shape=(height, width),
-                                      transform=transform,
-                                      fill=0,
-                                      dtype=np.uint8)
-                poly_mask = _dilate_mask(poly_mask, iterations=dilation_iters)
-                bands[6] = poly_mask.astype(np.float32)
+                n = len(polygons)
+                shapes_for_raster = [(polygons[i], i + 1) for i in range(n - 1, -1, -1)]
+                poly_id_map = rasterize(shapes_for_raster,
+                                        out_shape=(height, width),
+                                        transform=transform,
+                                        fill=0,
+                                        dtype=np.int32)
             except Exception as e:
-                if debug:
-                    print(f"[WARN] Failed to rasterize polygon mask: {e}")
+                if debug: print(f"[WARN] Failed to rasterize polygon id_map: {e}")
+                poly_id_map = np.zeros((height, width), dtype=np.int32)
 
-            # Prepare attribute lists matched to polygons
-            areas = []
-            point_counts = []
-            widths = []
-            heights = []
-            lengths = []
+            base_mask = (poly_id_map > 0)
+            if dilation_iters > 0:
+                dilated_mask = _dilate_mask(base_mask.astype(np.uint8), iterations=dilation_iters).astype(bool)
+            else:
+                dilated_mask = base_mask
 
-            for geom, props in zip(polygons, poly_props):
+            # compute attributes arrays in original order
+            areas_arr = np.zeros(n, dtype=np.float32)
+            point_counts_arr = np.zeros(n, dtype=np.float32)
+            widths_arr = np.zeros(n, dtype=np.float32)
+            heights_arr = np.zeros(n, dtype=np.float32)
+            lengths_arr = np.zeros(n, dtype=np.float32)
+
+            for i, (geom, props) in enumerate(zip(polygons, poly_props)):
                 try:
-                    areas.append(float(geom.area))
+                    areas_arr[i] = float(geom.area)
                 except Exception:
-                    areas.append(0.0)
-                # point_count property optional
+                    areas_arr[i] = 0.0
                 pc = props.get('point_count', props.get('pointCount', 0))
                 try:
-                    point_counts.append(float(pc))
+                    point_counts_arr[i] = float(pc)
                 except Exception:
-                    point_counts.append(0.0)
-                # oriented dims + length estimate (max of oriented dims)
-                w, h = polygon_oriented_dims(geom)
-                widths.append(float(w))
-                heights.append(float(h))
-                lengths.append(float(max(w, h)))
+                    point_counts_arr[i] = 0.0
+                # use a helper polygon_oriented_dims(geom) if you have it else fallback to bbox dims
+                try:
+                    w, h = polygon_oriented_dims(geom)
+                except Exception:
+                    minx, miny, maxx, maxy = geom.bounds
+                    w, h = maxx - minx, maxy - miny
+                widths_arr[i] = float(w)
+                heights_arr[i] = float(h)
+                lengths_arr[i] = float(max(w, h))
 
-            # burn attributes safely into bands (use nodata-aware assign)
-            def burn_polygon_attr(attr_list, band_idx):
-                band = np.full((height, width), nodata_value, dtype=np.float32)
-                for geom, val in zip(polygons, attr_list):
-                    parts = [geom]
-                    if geom.geom_type == "MultiPolygon":
-                        parts = list(geom.geoms)
-                    for part in parts:
-                        mask_i = rasterize([(part, 1)], out_shape=(height, width), transform=transform, fill=0,
-                                           dtype=np.uint8)
-                        if dilation_iters > 0:
-                            mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
-                        band = _safe_assign_band(band, mask_i, val, nodata_value)
-                bands[band_idx] = band
+            # fill id_map for dilated pixels using nearest neighbor (vectorized)
+            id_map_filled = poly_id_map.copy()
+            if dilation_iters > 0 and base_mask.any():
+                distances, nearest_idx = distance_transform_edt(~base_mask, return_distances=True, return_indices=True)
+                nearest_y, nearest_x = nearest_idx[0], nearest_idx[1]
+                nearest_ids = poly_id_map[nearest_y, nearest_x]
+                fill_loc = dilated_mask & (~base_mask)
+                if np.any(fill_loc):
+                    id_map_filled[fill_loc] = nearest_ids[fill_loc]
 
-            burn_polygon_attr(areas, 0)  # polygon_area_m2
-            burn_polygon_attr(point_counts, 1)  # polygon_point_count
-            burn_polygon_attr(lengths, 2)  # polygon_length_m
-            burn_polygon_attr(widths, 3)  # polygon_width_bb_m (oriented)
+            # build attribute rasters
+            if id_map_filled.max() > 0:
+                valid = id_map_filled > 0
+                idxs = id_map_filled[valid].astype(np.int64) - 1
+                poly_area_band = np.full((height, width), nodata_value, dtype=np.float32)
+                poly_pc_band = np.full((height, width), nodata_value, dtype=np.float32)
+                poly_width_band = np.full((height, width), nodata_value, dtype=np.float32)
+                poly_height_band = np.full((height, width), nodata_value, dtype=np.float32)
+                poly_length_band = np.full((height, width), nodata_value, dtype=np.float32)
+
+                poly_area_band[valid] = areas_arr[idxs]
+                poly_pc_band[valid] = point_counts_arr[idxs]
+                poly_width_band[valid] = widths_arr[idxs]
+                poly_height_band[valid] = heights_arr[idxs]
+                poly_length_band[valid] = lengths_arr[idxs]
+
+                bands[0] = poly_area_band
+                bands[1] = poly_pc_band
+                # we keep band 2 as polygon_length (compat) if needed or reorder as earlier expectation
+                bands[2] = poly_length_band
+                bands[3] = poly_width_band
+                # polygon presence mask
+                bands[6] = (id_map_filled > 0).astype(np.float32)
+            else:
+                # no polygons -> leave as nodata
+                if debug: print("[DEBUG] No polygons rendered into id_map")
+                bands[0] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[1] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[2] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[3] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[6] = np.zeros((height, width), dtype=np.float32)
         else:
             if debug:
-                print("[DEBUG] No valid polygon geometries after parsing.")
+                print("[DEBUG] No polygons found - polygon bands remain nodata")
     else:
         if debug:
             print("[DEBUG] No polygon features in file")
@@ -293,30 +361,35 @@ def create_metrics(tile_id: str,
             except Exception:
                 continue
 
+        # --- Vectorized line block ---
         if len(lines) > 0:
-            # rasterize line mask
             try:
-                line_mask = rasterize([(l, 1) for l in lines],
-                                      out_shape=(height, width),
-                                      transform=transform,
-                                      fill=0,
-                                      dtype=np.uint8)
-                line_mask = _dilate_mask(line_mask, iterations=dilation_iters)
-                bands[7] = line_mask.astype(np.float32)
+                m = len(lines)
+                shapes_for_raster = [(lines[i], i + 1) for i in range(m - 1, -1, -1)]
+                line_id_map = rasterize(shapes_for_raster,
+                                        out_shape=(height, width),
+                                        transform=transform,
+                                        fill=0,
+                                        dtype=np.int32)
             except Exception as e:
-                if debug:
-                    print(f"[WARN] Failed to rasterize line mask: {e}")
+                if debug: print(f"[WARN] Failed to rasterize line id_map: {e}")
+                line_id_map = np.zeros((height, width), dtype=np.int32)
 
-            # compute attributes
-            line_lengths = []
-            orientations = []
-            for geom, props in zip(lines, line_props):
-                # length (Shapely length)
+            base_mask = (line_id_map > 0)
+            if dilation_iters > 0:
+                dilated_mask = _dilate_mask(base_mask.astype(np.uint8), iterations=dilation_iters).astype(bool)
+            else:
+                dilated_mask = base_mask
+
+            # compute attributes arrays
+            lengths_arr = np.zeros(m, dtype=np.float32)
+            orients_arr = np.zeros(m, dtype=np.float32)
+            for i, (geom, props) in enumerate(zip(lines, line_props)):
                 try:
-                    line_lengths.append(float(geom.length))
+                    lengths_arr[i] = float(geom.length)
                 except Exception:
-                    line_lengths.append(0.0)
-                # orientation: try to get an angle, handle MultiLineString
+                    lengths_arr[i] = 0.0
+                # orientation: take main segment / longest part if MultiLineString
                 angle_deg = 0.0
                 try:
                     if geom.geom_type == "LineString":
@@ -325,38 +398,49 @@ def create_metrics(tile_id: str,
                         dy = coords[-1][1] - coords[0][1]
                         angle_deg = float(degrees(atan2(dy, dx)))
                     elif geom.geom_type == "MultiLineString":
-                        # take the longest part's endpoints
                         parts = list(geom.geoms)
-                        longest = max(parts, key=lambda p: p.length) if parts else None
-                        if longest is not None:
+                        if parts:
+                            longest = max(parts, key=lambda p: p.length)
                             coords = list(longest.coords)
                             dx = coords[-1][0] - coords[0][0]
                             dy = coords[-1][1] - coords[0][1]
                             angle_deg = float(degrees(atan2(dy, dx)))
                 except Exception:
                     angle_deg = 0.0
-                orientations.append(angle_deg)
+                orients_arr[i] = angle_deg
 
-            # burn into bands
-            def burn_line_attr(attr_list, band_idx):
-                band = np.full((height, width), nodata_value, dtype=np.float32)
-                for geom, val in zip(lines, attr_list):
-                    parts = [geom]
-                    if geom.geom_type == "MultiLineString":
-                        parts = list(geom.geoms)
-                    for part in parts:
-                        mask_i = rasterize([(part, 1)], out_shape=(height, width), transform=transform, fill=0,
-                                           dtype=np.uint8)
-                        if dilation_iters > 0:
-                            mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
-                        band = _safe_assign_band(band, mask_i, val, nodata_value)
-                bands[band_idx] = band
+            # fill dilated pixels by nearest line id (vectorized)
+            id_map_filled = line_id_map.copy()
+            if dilation_iters > 0 and base_mask.any():
+                distances, nearest_idx = distance_transform_edt(~base_mask, return_distances=True, return_indices=True)
+                nearest_y, nearest_x = nearest_idx[0], nearest_idx[1]
+                nearest_ids = line_id_map[nearest_y, nearest_x]
+                fill_loc = dilated_mask & (~base_mask)
+                if np.any(fill_loc):
+                    id_map_filled[fill_loc] = nearest_ids[fill_loc]
 
-            burn_line_attr(line_lengths, 4)  # line_length_m
-            burn_line_attr(orientations, 5)  # line_orientation_deg
+            # build bands
+            if id_map_filled.max() > 0:
+                valid = id_map_filled > 0
+                idxs = id_map_filled[valid].astype(np.int64) - 1
+                line_length_band = np.full((height, width), nodata_value, dtype=np.float32)
+                line_orient_band = np.full((height, width), nodata_value, dtype=np.float32)
+
+                line_length_band[valid] = lengths_arr[idxs]
+                line_orient_band[valid] = orients_arr[idxs]
+
+                bands[4] = line_length_band
+                bands[5] = line_orient_band
+                bands[7] = (id_map_filled > 0).astype(np.float32)
+            else:
+                if debug: print("[DEBUG] No lines rendered")
+                bands[4] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[5] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[7] = np.zeros((height, width), dtype=np.float32)
         else:
             if debug:
-                print("[DEBUG] No valid line geometries after parsing.")
+                print("[DEBUG] No lines found - line bands remain nodata")
+
     else:
         if debug:
             print("[DEBUG] No line file provided or not found")
@@ -389,41 +473,33 @@ def create_metrics(tile_id: str,
             except Exception:
                 continue
 
+        # --- Vectorized watershed block ---
         if len(wat_polys) > 0:
             try:
-                # Rasterize a single id map: each polygon gets a unique integer id (1..N)
-                shapes_for_raster = []
-                for idx, geom in enumerate(wat_polys):
-                    # use idx+1 as the burn value so 0 is background
-                    shapes_for_raster.append((geom, idx + 1))
+                n = len(wat_polys)
+                # rasterize shapes in REVERSED order with original index values,
+                # so the resulting id_map yields "first-wins" semantics.
+                shapes_for_raster = [(wat_polys[i], i + 1) for i in range(n - 1, -1, -1)]
                 id_map = rasterize(shapes_for_raster,
                                    out_shape=(height, width),
                                    transform=transform,
                                    fill=0,
                                    dtype=np.int32)
-
-                # binary mask of any watershed presence
-                wat_mask = (id_map > 0).astype(np.uint8)
-                # dilate overall presence mask (keeps quick check)
-                if dilation_iters > 0:
-                    wat_mask = _dilate_mask(wat_mask, iterations=dilation_iters)
-                bands[10] = wat_mask.astype(np.float32)
             except Exception as e:
-                if debug:
-                    print(f"[WARN] Failed to rasterize watershed id_map: {e}")
-                # fallback: set empty arrays and skip detailed assignment
-                wat_mask = np.zeros((height, width), dtype=np.uint8)
+                if debug: print(f"[WARN] Failed to rasterize watershed id_map: {e}")
                 id_map = np.zeros((height, width), dtype=np.int32)
 
-            # Prepare output bands initialized to nodata
-            wat_area_band = np.full((height, width), nodata_value, dtype=np.float32)
-            wat_height_band = np.full((height, width), nodata_value, dtype=np.float32)
+            # initial mask (where any watershed exists)
+            base_mask = (id_map > 0)
+            # optionally dilate the overall mask (fast)
+            if dilation_iters > 0:
+                dilated_mask = _dilate_mask(base_mask.astype(np.uint8), iterations=dilation_iters).astype(bool)
+            else:
+                dilated_mask = base_mask
 
-            # Collect heights and areas per polygon (ordered to match id_map indices)
-            n_polys = len(wat_polys)
-            areas_arr = np.zeros(n_polys, dtype=np.float32)
-            heights_arr = np.zeros(n_polys, dtype=np.float32)
-
+            # prepare arrays of properties in original order
+            areas_arr = np.zeros(n, dtype=np.float32)
+            heights_arr = np.zeros(n, dtype=np.float32)
             for i, (geom, props) in enumerate(zip(wat_polys, wat_props)):
                 try:
                     areas_arr[i] = float(geom.area)
@@ -435,72 +511,78 @@ def create_metrics(tile_id: str,
                 except Exception:
                     heights_arr[i] = 0.0
 
-            # Determine empty-mask predicate for nodata detection
-            if np.isnan(nodata_value):
-                def is_empty_band(b):
-                    return np.isnan(b)
-            else:
-                def is_empty_band(b):
-                    return (b == nodata_value)
-
-            # For performance: get list of unique ids present (exclude 0)
-            unique_ids = np.unique(id_map)
-            unique_ids = unique_ids[unique_ids > 0]
-
-            # For each id, create boolean mask and assign values where target band is still nodata
-            # This preserves "first-wins" if you run ids in the original order (1..N)
-            if unique_ids.size > 0:
-                if debug:
-                    print(f"[DEBUG] Assigning attributes for {unique_ids.size} watershed polygons (vectorized)")
-
-                # iterate in increasing id order => keeps first-wins for overlapping pixels
-                for uid in np.sort(unique_ids):
-                    idx = int(uid - 1)  # zero-based index into areas_arr/heights_arr
-                    # create boolean mask for this id
-                    mask_i = (id_map == uid).astype(np.uint8)
-                    if dilation_iters > 0:
-                        mask_i = _dilate_mask(mask_i, iterations=dilation_iters)
-
-                    # compute where to write = mask_i == 1 AND target is empty (nodata)
-                    write_loc_area = mask_i.astype(bool) & is_empty_band(wat_area_band)
-                    write_loc_height = mask_i.astype(bool) & is_empty_band(wat_height_band)
-
-                    if np.any(write_loc_area):
-                        wat_area_band[write_loc_area] = areas_arr[idx]
-                    if np.any(write_loc_height):
-                        wat_height_band[write_loc_height] = heights_arr[idx]
-
-            # Scale heights to 0..1 per tile if requested (only on valid pixels)
-            if scale_watershed:
-                # valid pixels are those not equal to nodata
-                if np.isnan(nodata_value):
-                    valid_mask = ~np.isnan(wat_height_band)
+            # If dilation expanded the mask, fill the dilated pixels by nearest polygon id
+            id_map_filled = id_map.copy()
+            if dilation_iters > 0:
+                # compute nearest non-zero id indices for all pixels
+                # distance_transform_edt on the inverse (nonzero==True) returns nearest True indices
+                if base_mask.any():
+                    # get coordinates of nearest base_mask True pixel for every pixel
+                    distances, nearest_idx = distance_transform_edt(~base_mask,
+                                                                    return_distances=True,
+                                                                    return_indices=True)
+                    # nearest_idx is shape (2, H, W) with coordinates of nearest True position
+                    nearest_y = nearest_idx[0]
+                    nearest_x = nearest_idx[1]
+                    # map id values from nearest real polygon pixel
+                    nearest_ids = id_map[nearest_y, nearest_x]
+                    # assign only to pixels that are in dilated_mask but were not in base_mask
+                    fill_loc = dilated_mask & (~base_mask)
+                    if np.any(fill_loc):
+                        id_map_filled[fill_loc] = nearest_ids[fill_loc]
                 else:
-                    valid_mask = (wat_height_band != nodata_value)
+                    # no base polygons -> id_map_filled stays zeros
+                    pass
 
-                valid_values = wat_height_band[valid_mask]
-                if valid_values.size > 0:
-                    vmin = float(valid_values.min())
-                    vmax = float(valid_values.max())
-                    if vmax > vmin:
-                        scaled = np.full_like(wat_height_band, nodata_value, dtype=np.float32)
-                        # scale only valid positions
-                        scaled_vals = (valid_values - vmin) / (vmax - vmin)
-                        scaled[valid_mask] = scaled_vals
-                        wat_height_band = scaled
+            # final mask after filling
+            wat_mask = (id_map_filled > 0).astype(np.uint8)
+            bands[10] = wat_mask.astype(np.float32)
+
+            # Build attribute rasters by vectorized indexing
+            if id_map_filled.max() > 0:
+                # create arrays of same shape with nodata default
+                wat_area_band = np.full((height, width), nodata_value, dtype=np.float32)
+                wat_height_band = np.full((height, width), nodata_value, dtype=np.float32)
+
+                # boolean where there is a polygon id
+                valid = id_map_filled > 0
+                if np.any(valid):
+                    # map (id-1) -> index into areas_arr/heights_arr
+                    idxs = id_map_filled[valid].astype(np.int64) - 1
+                    wat_area_band[valid] = areas_arr[idxs]
+                    wat_height_band[valid] = heights_arr[idxs]
+
+                wat_height_band = fill_mask_nearest(wat_mask.astype(bool), wat_height_band, nodata_value)
+
+                # Scale heights per tile (only on valid pixels)
+                if scale_watershed:
+                    if np.isnan(nodata_value):
+                        valid_mask = ~np.isnan(wat_height_band)
                     else:
-                        # all equal values -> set mid-value 0.5 on valid pixels
-                        if np.isnan(nodata_value):
-                            wat_height_band[valid_mask] = 0.5
+                        valid_mask = wat_height_band != nodata_value
+                    vals = wat_height_band[valid_mask]
+                    if vals.size > 0:
+                        vmin = float(vals.min());
+                        vmax = float(vals.max())
+                        if vmax > vmin:
+                            scaled = np.full_like(wat_height_band, nodata_value, dtype=np.float32)
+                            scaled[valid_mask] = (wat_height_band[valid_mask] - vmin) / (vmax - vmin)
+                            wat_height_band = scaled
                         else:
-                            tmp = np.full_like(wat_height_band, nodata_value, dtype=np.float32)
-                            tmp[valid_mask] = 0.5
-                            wat_height_band = tmp
-                # else leave as nodata
-
-            # Store in final bands
-            bands[8] = wat_area_band
-            bands[9] = wat_height_band
+                            # constant -> set mid value
+                            if np.isnan(nodata_value):
+                                wat_height_band[valid_mask] = 0.5
+                            else:
+                                tmp = np.full_like(wat_height_band, nodata_value, dtype=np.float32)
+                                tmp[valid_mask] = 0.5
+                                wat_height_band = tmp
+                # store bands
+                bands[8] = wat_area_band
+                bands[9] = wat_height_band
+            else:
+                # no polygons -> keep nodata
+                bands[8] = np.full((height, width), nodata_value, dtype=np.float32)
+                bands[9] = np.full((height, width), nodata_value, dtype=np.float32)
 
         else:
             if debug:
@@ -513,13 +595,33 @@ def create_metrics(tile_id: str,
     # Finalize and write
     # -------------------
     os.makedirs(output_folder, exist_ok=True)
-    out_file = os.path.join(output_folder, f"{tile_id}_vector_metrics.tif")
+    basename = os.path.splitext(os.path.basename(output_path))[0]
+    out_file = os.path.join(output_folder, f"{basename}_vector_metrics.tif")
 
     # Before writing: ensure we replace any internal np.nan with the nodata numeric if nodata_value is finite
     write_bands = bands.copy()
     if not np.isnan(nodata_value):
         # replace np.nan with nodata_value
         write_bands = np.where(np.isnan(write_bands), nodata_value, write_bands)
+
+    names = [
+        "polygon_area_m2",
+        "polygon_point_count",
+        "polygon_length_m",
+        "polygon_width_bb_m",
+        "line_length_m",
+        "line_orientation_deg",
+        "mask_polygon",
+        "mask_line",
+        "watershed_area_m2",
+        "watershed_height_scaled",
+        "mask_watershed"
+    ]
+
+    write_bands = normalize_stack(write_bands)
+
+    hist_folder = os.path.join(output_folder, "histograms")
+    save_histograms(write_bands, names, hist_folder, basename)
 
     # write GeoTIFF
     if debug:
@@ -530,19 +632,7 @@ def create_metrics(tile_id: str,
                        dtype=write_bands.dtype, crs=crs, transform=transform,
                        nodata=(nodata_value if not np.isnan(nodata_value) else None)) as dst:
         dst.write(write_bands)
-        band_descriptions = [
-            "polygon_area_m2",
-            "polygon_point_count",
-            "polygon_length_m",
-            "polygon_width_bb_m",
-            "line_length_m",
-            "line_orientation_deg",
-            "mask_polygon",
-            "mask_line",
-            "watershed_area_m2",
-            "watershed_height_scaled",
-            "mask_watershed"
-        ]
+        band_descriptions = names
         for i, desc in enumerate(band_descriptions):
             try:
                 dst.set_band_description(i + 1, desc)

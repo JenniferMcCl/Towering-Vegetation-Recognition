@@ -14,7 +14,7 @@ import os
 from ld_modules.las_to_file_creator import LasToFileCreator
 
 def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_factor: float = 0.2, downscale: bool = True,
-                       metrics: List[str] = None, debug: bool = True) -> Tuple[np.ndarray, List[str], object]:
+                       metrics: List[str] = None, debug: bool = True, options= None) -> Tuple[np.ndarray, List[str], object]:
     """
     Compute point-cloud metrics aggregated per raster cell.
 
@@ -95,6 +95,8 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
         return np.zeros((0, height, width), dtype=np.float32), [], transform
 
     stack = np.vstack(stack_list)
+    stack = normalize_stack(stack)
+
     return stack, name_list, transform
 
 def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = None, downscale: bool = True, down_scale_factor: float = 0.5, debug: bool = True):
@@ -111,7 +113,7 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
 
     # Save histogram plots
     hist_folder = os.path.join(out_folder, "histograms")
-    save_histograms(stack, names, hist_folder)
+    save_histograms(stack, names, hist_folder, basename)
 
     if stack.shape[0] == 0:
         if debug: print("[pc] No metrics selected")
