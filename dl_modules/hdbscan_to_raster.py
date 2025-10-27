@@ -19,6 +19,7 @@ from scipy.ndimage import binary_dilation
 DILATION_ITERS_DEFAULT = 1
 WATERSHED_SCALE_MIN = 0.0  # scaled min (you can change)
 WATERSHED_SCALE_MAX = 1.0  # scaled max (you can change)
+CUSTOM_NODATA = -32768
 
 
 # ----------------------------
@@ -562,7 +563,7 @@ def rasterize_vector_metrics(polygon_folder: str,
                              n_jobs: int = -1,
                              dilation_iters: int = DILATION_ITERS_DEFAULT,
                              scale_watershed: bool = True,
-                             nodata_value: float = np.nan):
+                             nodata_value: float = CUSTOM_NODATA):
     """
     Parallel driver over the folder contents. Matches files by tile id and dispatches create_metrics.
     """
