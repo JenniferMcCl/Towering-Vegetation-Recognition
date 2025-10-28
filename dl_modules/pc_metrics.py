@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import laspy
 from typing import List, Tuple
-from dl_modules.io_utils import safe_update_raster_bands, normalize_stack, save_histograms
+from dl_modules.io_utils import safe_update_raster_bands, normalize_stack, save_histograms, fill_holes
 import os
 
 from ld_modules.las_to_file_creator import LasToFileCreator
@@ -107,6 +107,11 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
     x, y, z = las.x, las.y, las.z
     basename = os.path.splitext(os.path.basename(laz_path))[0]
     out_path = os.path.join(out_folder, basename + "_pc_metrics.tif")
+
+    if os.path.exists(out_path):
+        print(f"{out_path} already processed..")
+        return
+
     stack, names, transform = compute_pc_metrics(x, y, z, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics, debug=debug)
 
     stack = normalize_stack(stack)
@@ -118,5 +123,7 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
     if stack.shape[0] == 0:
         if debug: print("[pc] No metrics selected")
         return
+
     safe_update_raster_bands(out_path, stack, names, transform, crs="EPSG:25832", dtype=np.float32, debug=debug)
+
     if debug: print(f"[pc] Saved PC metrics to {out_path}")

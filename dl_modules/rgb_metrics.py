@@ -10,7 +10,9 @@ import numpy as np
 from skimage import filters, measure
 from scipy.ndimage import generic_filter
 from typing import Dict, List, Tuple
-from dl_modules.io_utils import read_raster_bands, safe_update_raster_bands, normalize_stack, save_histograms, load_existing_stack, find_matching_mask
+from dl_modules.io_utils import (read_raster_bands, safe_update_raster_bands,
+                                 normalize_stack, save_histograms, load_existing_stack,
+                                 find_matching_mask, fill_holes)
 import rasterio
 import os
 from scipy.ndimage import binary_erosion
@@ -21,13 +23,12 @@ from ld_modules.las_to_file_creator import LasToFileCreator
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+CUSTOM_NODATA = -32768
 
 def save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: rasterio.transform.Affine, crs: str):
     """
     Saves the grayscale array to GeoTIFF, including CRS, NaN value handling, and appropriate band name.
     """
-
-    CUSTOM_NODATA = -32768
 
     gray_array = np.where(gray_array == CUSTOM_NODATA, np.nan, gray_array)
     gray_array = LasToFileCreator.interpolate_nans_ground_values(gray_array, 5)
@@ -271,18 +272,20 @@ def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: 
     stack = np.vstack(bands)
     return stack.astype(np.float32), names
 
-def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, options: dict, use_gpu_interpolation=False, debug=True):
+def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, options: dict, use_gpu_interpolation=True, debug=True):
     # Load RGB
     arr, transform, ob = read_raster_bands(geotiff_path)
     crs_obj, descs = ob
 
     # remove top row (row 0) and rightmost column (last column)
-    arr = arr[:, 1:, :-1]
-    pixel_size_y = transform.e  # should be negative
-    transform = Affine(
-        transform.a, transform.b, transform.c,
-        transform.d, transform.e, transform.f - pixel_size_y
-    )
+    if arr.size > 250000000:
+        arr = arr[:, 1:, :-1]
+        pixel_size_y = transform.e  # should be negative
+        transform = Affine(
+            transform.a, transform.b, transform.c,
+            transform.d, transform.e, transform.f - pixel_size_y
+        )
+        print(f"[RGB] Size adapted to {arr.size} pixels.")
 
     if arr.shape[0] >= 3:
         rgb = arr[:3].astype(np.float32)
@@ -291,7 +294,7 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
 
     # Save grayscale
     basename = os.path.splitext(os.path.basename(geotiff_path))[0]
-    gray_filename = os.path.splitext(basename + "_gray.tif")
+    gray_filename = basename + "_gray.tif"
     gray_path = os.path.join(out_folder, "gray", gray_filename)
     os.makedirs(os.path.dirname(gray_path), exist_ok=True)
     gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
@@ -337,15 +340,7 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
     # Optionally: perform interpolation of NaNs inside closed regions (fill holes)
     if use_gpu_interpolation:
         if debug: print("[rgb] Applying PyTorch interpolation within closed valid areas")
-        # For each band, apply interpolate only where band is NaN and inside closed region:
-        for b in range(stack.shape[0]):
-            band = stack[b]
-            mask_valid = ~np.isnan(band)
-            to_fill = (~mask_valid)
-            if np.any(to_fill):
-                filled = LasToFileCreator.interpolate_nans_ground_values(band)
-                band[to_fill] = filled[to_fill]
-                stack[b] = band
+        stack = fill_holes(stack)
 
     # Save stack to out_folder
     safe_update_raster_bands(out_path, stack, names, transform, crs_obj, dtype=np.float32, debug=debug)

@@ -64,7 +64,7 @@ def save_raster_bands(path: str, arr: np.ndarray, transform: rasterio.Affine, cr
                 dst.update_tags(i, description=desc)
 
 
-def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: List[str], transform, crs, dtype=None, debug: bool = True):
+def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: List[str], transform, crs, dtype=None, debug: bool = True, use_gpu_interp = True):
     """
     If raster exists, read it and append new bands that are missing (by name).
     If it doesn't exist, create new raster with new_bands.
@@ -103,6 +103,12 @@ def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: L
         if debug: print(f"[io] Appended {len(missing_idx)} band(s) and rewrote {path}")
     else:
         if debug: print(f"[io] Creating new raster {path} with {new_bands.shape[0]} bands")
+
+        # Optionally: perform interpolation of NaNs inside closed regions (fill holes)
+        if use_gpu_interp:
+            if debug: print("[rgb] Applying PyTorch interpolation within closed valid areas")
+            new_bands = fill_holes(new_bands)
+
         save_raster_bands(path, new_bands, transform, crs, dtype=dtype, descriptions=new_band_names)
 
 def normalize_stack(stack: np.ndarray, nodata: float = -32768) -> np.ndarray:
@@ -159,3 +165,14 @@ def load_existing_stack(out_path: str):
             names.append(desc)
     return stack.astype(np.float32), names
 
+def fill_holes(stack):
+    # For each band, apply interpolate only where band is NaN and inside closed region:
+    for b in range(stack.shape[0]):
+        band = stack[b]
+        mask_valid = ~np.isnan(band)
+        to_fill = (~mask_valid)
+        if np.any(to_fill):
+            filled = LasToFileCreator.interpolate_nans_ground_values(band)
+            band[to_fill] = filled[to_fill]
+            stack[b] = band
+    return stack

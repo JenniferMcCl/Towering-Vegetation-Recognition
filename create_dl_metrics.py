@@ -26,13 +26,23 @@ DEFAULT_RGB_OPTIONS = {
 
 DEFAULT_PC_METRICS = ['count','mean','std','p25','p75','p95','max','density']
 
-INPUT_LAZ_FOLDER = "/data/mcclelland/db_data/data/norm/"
-INPUT_RGB_FOLDER = "/data/mcclelland/db_data/data/all_bands_r/"
-MASK_FOLDER = "/data/mcclelland/processed/db_data/data/mask/"
+BASE_FOLDER = "/data/mcclelland/processed/db_data/"
+
+INPUT_LAZ_FOLDER = f"{BASE_FOLDER}data/norm/"
+INPUT_RGB_FOLDER = f"{BASE_FOLDER}data/all_bands_r/"
+MASK_FOLDER = f"{BASE_FOLDER}data/mask/"
+
 OUTPUT_PC_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/pc/"
 OUTPUT_RGB_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/rgb/"
+OUTPUT_VEC_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/vector/"
 
-def process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_options, pc_metrics, use_gpu_interp):
+path_to_polys = f"{BASE_FOLDER}data/hdbscan_polys/"
+path_to_lines = f"{BASE_FOLDER}data/hdbscan_lines/"
+path_to_watershed = f"{BASE_FOLDER}data/watershed/"
+path_to_masks = f"{BASE_FOLDER}data/mask/"
+
+
+def _process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_options, pc_metrics, use_gpu_interp):
     basename = os.path.splitext(os.path.basename(laz_path))[0]
     print(f"[main] Processing {basename}")
     try:
@@ -46,7 +56,7 @@ def process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_optio
         print(f"[main] Error processing PC for {basename}: {e}")
     print(f"[main] Finished {basename}")
 
-def create_rgb_ras_metrics(n_jobs=4, use_gpu_interp=False):
+def create_ras_metrics_from_base_data(n_jobs=4, use_gpu_interp=True):
     os.makedirs(OUTPUT_RGB_METRICS_FOLDER, exist_ok=True)
     os.makedirs(OUTPUT_PC_METRICS_FOLDER, exist_ok=True)
     # find files
@@ -68,27 +78,23 @@ def create_rgb_ras_metrics(n_jobs=4, use_gpu_interp=False):
         else:
             print(f"Skipping {r} — no matching LAS file found.")
 
-    print(f"[main] Found {len(pairs)} pairs, launching {n_jobs} jobs")
-    Parallel(n_jobs=n_jobs)(delayed(process_pair)(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp) for r, l in pairs)
+    if n_jobs is None or n_jobs <= 1:
+        for r, l in pairs:
+            _process_pair(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp)
+    else:
+        print(f"[main] Found {len(pairs)} pairs, launching {n_jobs} jobs")
+        Parallel(n_jobs=n_jobs)(delayed(_process_pair)(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp) for r, l in pairs)
 
-    #for r, l in pairs:
-    #    process_pair(r, l, OUTPUT_RGB_METRICS_FOLDER, OUTPUT_PC_METRICS_FOLDER, MASK_FOLDER, DEFAULT_RGB_OPTIONS, DEFAULT_PC_METRICS, use_gpu_interp)
+def create_vec_metrics(n_jobs=4):
 
-def create_vec_metrics():
-    path_to_polys = "/data/mcclelland/processed/db_data/data/hdbscan_polys/"
-    path_to_lines = "/data/mcclelland/processed/db_data/data/hdbscan_lines/"
-    path_to_watershed = "/data/mcclelland/processed/db_data/data/hdbscan_lines/"
-    path_to_masks = "/data/mcclelland/processed/db_data/data/mask/"
-    output_folder = "/data/mcclelland/processed/dl_metrics/vector/"
-
-    rasterize_vector_metrics(path_to_polys,
-                                 path_to_lines,
+    rasterize_vector_metrics(n_jobs, path_to_polys,
+                             path_to_lines,
                              path_to_watershed,
-                                 path_to_masks,
-                                 output_folder)
+                             path_to_masks,
+                             OUTPUT_VEC_METRICS_FOLDER)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    #create_rgb_ras_metrics(n_jobs=8, use_gpu_interp=False)
-    create_vec_metrics()
+    create_ras_metrics_from_base_data(n_jobs=16, use_gpu_interp=True)
+    create_vec_metrics(n_jobs=16)

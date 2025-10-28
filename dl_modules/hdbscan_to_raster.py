@@ -216,7 +216,11 @@ def create_metrics(tile_id: str,
                    debug: bool = True):
 
     if debug:
-        print(f"[INFO] Processing tile {tile_id}")
+        print(f"[VEC] Processing tile {tile_id}")
+
+    out_file = os.path.join(output_folder, f"{tile_id}_vector_metrics.tif")
+    if os.path.exists(out_file):
+        print(f"[VEC] Tile {tile_id} already processed as {out_file}.")
 
     mask_path = os.path.join(mask_folder, f"1km_{tile_id}_norm_mask.tif")
     if not os.path.exists(mask_path):
@@ -249,20 +253,17 @@ def create_metrics(tile_id: str,
     hist_folder = os.path.join(output_folder, "histograms")
     save_histograms(write_bands, names, hist_folder, tile_id)
 
-    out_file = os.path.join(output_folder, f"{tile_id}_vector_metrics.tif")
-
     safe_update_raster_bands(out_file, write_bands, names, transform, crs, dtype=np.float32, debug=debug)
 
     if debug:
-        print(f"[INFO] Finished tile {tile_id}")
+        print(f"[VEC] Finished tile {tile_id}")
     return out_file
 
-def rasterize_vector_metrics(polygon_folder: str,
+def rasterize_vector_metrics(n_jobs: int, polygon_folder: str,
                              line_folder: str,
                              watershed_folder: str,
                              mask_folder: str,
                              output_folder: str,
-                             n_jobs: int = 16,
                              dilation_iters: int = DILATION_ITERS_DEFAULT,
                              scale_watershed: bool = True,
                              nodata_value: float = CUSTOM_NODATA):
@@ -304,4 +305,4 @@ def rasterize_vector_metrics(polygon_folder: str,
             for tid, poly_file, line_file, wat_file in tasks
         )
 
-    print("[INFO] All tiles processed.")
+    print("[VEC] All tiles processed.")
