@@ -13,6 +13,13 @@ import os
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 
+def _compute_height_cv(mean_map, std_map):
+    """Return height coefficient of variation = std / mean (nan-safe)."""
+    cv = np.zeros_like(mean_map, dtype=np.float32)
+    mask = mean_map != 0
+    cv[mask] = std_map[mask] / mean_map[mask]
+    return cv
+
 def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_factor: float = 0.2, downscale: bool = True,
                        metrics: List[str] = None, debug: bool = True, options= None) -> Tuple[np.ndarray, List[str], object]:
     """
@@ -50,6 +57,7 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
     p75_map = np.full((height, width), np.nan, dtype=np.float32)
     p95_map = np.full((height, width), np.nan, dtype=np.float32)
 
+
     for (r,c), group in agg.iterrows():
         if 0 <= r < height and 0 <= c < width:
             count_map[r,c] = group['count']
@@ -84,6 +92,9 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
         'density': density_map
     }
 
+    if 'height_cv' in metrics:
+        maps['height_cv'] = _compute_height_cv(mean_map, std_map)
+
     stack_list = []
     name_list = []
     for m in metrics:
@@ -110,7 +121,7 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
 
     if os.path.exists(out_path):
         print(f"{out_path} already processed..")
-        return
+        #return
 
     stack, names, transform = compute_pc_metrics(x, y, z, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics, debug=debug)
 
