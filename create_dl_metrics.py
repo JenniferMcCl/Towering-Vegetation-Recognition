@@ -24,7 +24,7 @@ DEFAULT_RGB_OPTIONS = {
     'local_variance': True
 }
 
-DEFAULT_PC_METRICS = ['count','mean','std','p25','p75','p95','max','density']
+DEFAULT_PC_METRICS = ['count','mean','std','p25','p75','p95','max','density', "height_cv"]
 
 BASE_FOLDER = "/data/mcclelland/processed/db_data/"
 
