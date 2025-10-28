@@ -149,6 +149,12 @@ P25, P50, P75, P95 = np.percentile(z_i, [25, 50, 75, 95])
 D = number_of_points / pixel_area
 ```
 
+- **Height Coefficient of Variation (CV)**
+- Measures vertical heterogeneity (relative canopy roughness)
+```python
+cv = std_height / mean_height   → 0 = uniform flat canopy, higher = rough/irregular
+```
+
 - Coordinates mapped to raster:
 
 ```python
@@ -227,6 +233,7 @@ scaled_height = (height - min_height) / (max_height - min_height)
 | LiDAR       | 6    | P75                            | meters                               |
 | LiDAR       | 7    | P95                            | meters                               |
 | LiDAR       | 8    | Point Density                  | points/m²                             |
+| LiDAR       | 9    | Height CV (Std/Mean)           | unitless (relative height variability) |
 | Vector      | 1    | Polygon Area                   | m²                                   |
 | Vector      | 2    | Polygon Point Count            | count                                |
 | Vector      | 3    | Polygon Width                  | meters                               |
@@ -240,6 +247,47 @@ scaled_height = (height - min_height) / (max_height - min_height)
 | Vector      | 11   | Watershed Mask                 | binary                               |
 
 ---
+
+# Rationale for RGB, LiDAR, and Object-Based Metrics in Vegetation Segmentation
+
+Modern vegetation segmentation benefits from **multi-source fusion** — combining spectral, structural, and geometric priors extracted before model training — because deep learning models converge faster and generalize better when given **physically meaningful, semantically structured inputs** instead of only raw pixel intensities.
+
+## RGB Texture & Structure Metrics
+Metrics such as **Sobel magnitude/direction**, **local texture variance**, **structure tensor eigenvalues**, and **connected-component shape descriptors** capture **fine-grained canopy arrangement**, which is crucial for distinguishing:
+- **Cereals / Crops** → regular, row-aligned anisotropic edge patterns  
+- **Orchards / Vineyards** → semi-regular, circular or elongated clusters  
+- **Forests & Hedgerows** → irregular, high-variance, multi-direction canopy  
+
+Recent work (Pastore et al. 2024; Christ et al. 2023) confirms that **texture- and shape-aware metrics** are more effective than raw RGB for agricultural segmentation.
+
+## LiDAR Height & Vertical Structure Metrics
+LiDAR offers **true 3D structure**, which RGB cannot. Standard metrics such as **z_max, mean, std, P25–P95, point density**, and now **height_cv (coefficient of variation)** quantify:
+- **Canopy height** (forest vs cereal vs shrub)
+- **Vertical heterogeneity** (trees vs vines)
+- **Structural maturity & complexity**  
+
+Height_cv in particular is strongly correlated with **vegetation roughness and multi-story canopy structure** — recommended by Schäfer et al. (2023) and Michez et al. (2024) for forestry and biodiversity mapping.
+
+## Object-Based Geometry (Watershed, HDBSCAN, Lines)
+Precomputing **watershed polygons** and **HDBSCAN clusters** gives deep learning explicit **plant-instance prior knowledge**:
+- Each polygon approximates **individual plant / clump growth zones**  
+- HDBSCAN is widely used for **unsupervised canopy segmentation** (Xu et al. 2023)  
+- Derived **line orientation, elongation, and spacing** excels for separating **hedgerows, vineyards, orchards**  
+- Saves GPU time by exploiting **morphological priors before DL**  
+
+This hybrid strategy appears in state-of-the-art work (Weinmann et al. 2024; Zortea et al. 2024) as the **preferred approach for LiDAR+RGB fusion segmentation**.
+
+---
+
+## Key References (Full in references.md)
+
+- Pastore et al. 2024 – Hyperspectral + textural crop mapping  
+- Schäfer et al. 2023 – LiDAR height variability & structure metrics  
+- Xu et al. 2023 – HDBSCAN for vegetation cluster delineation  
+- Weinmann et al. 2024 – Spectro-structural DL fusion with pre-segmentation  
+- Zortea et al. 2024 – Object-aware geometric priors in vegetation DL pipelines  
+
+See **bib.tex** for direct links and full BibTeX entries.
 
 ## MAIN.PY – PATHS TO CONFIGURE
 
