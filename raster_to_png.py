@@ -7,7 +7,7 @@ from pathlib import Path
 
 def update_nans():
 
-    input_dir = Path("/data/mcclelland/processed/dl_metrics/rgb_no_nan/")
+    input_dir = Path("/data/mcclelland/processed/dl_metrics/pc_no_nan/")
     output_dir = Path("/data/mcclelland/processed/dl_metrics/rgb/")
     output_dir.mkdir(exist_ok=True)
 
@@ -15,21 +15,25 @@ def update_nans():
 
     for tif in input_dir.glob("*.tif"):
         with rasterio.open(tif) as src:
-            profile = src.profile
-            data = src.read()  # (bands, H, W), preserves np.nan if present
+            profile = src.profile.copy()  # important: copy, do NOT mutate original
+            bands = src.read()  # (bands, H, W)
+            descriptions = list(src.descriptions)  # preserve band names
 
-        # replace nan with your custom value
-        data = np.nan_to_num(data, nan=CUSTOM_NODATA)
+        # replace NaN values only
+        bands = np.nan_to_num(bands, nan=CUSTOM_NODATA)
 
-        # set metadata nodata
+        # only update nodata — nothing else altered
         profile.update(nodata=CUSTOM_NODATA)
 
-        # write back
         out = output_dir / tif.name
         with rasterio.open(out, "w", **profile) as dst:
-            dst.write(data)
+            dst.write(bands)
+            # restore original band descriptions explicitly
+            if descriptions:
+                dst.descriptions = descriptions
 
-print("Done.")
+    print("Done.")
+
 
 
 if __name__ == "__main__":
