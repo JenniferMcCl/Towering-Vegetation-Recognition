@@ -79,7 +79,7 @@ def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: L
         if debug: print(f"[io] Output raster exists: {path} — checking bands")
         with rasterio.open(path) as src:
             existing_data = src.read()
-            existing_desc = [src.tags(i + 1).get("description", f"band_{i+1}") for i in range(src.count)]
+            existing_desc = [src.descriptions[i] or f"band_{i+1}" for i in range(src.count)]
             existing_crs = src.crs
             existing_transform = src.transform
 
