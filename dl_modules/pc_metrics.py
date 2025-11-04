@@ -10,8 +10,12 @@ import laspy
 from typing import List, Tuple
 from dl_modules.io_utils import safe_update_raster_bands, normalize_stack, save_histograms, fill_holes
 import os
+import scipy.ndimage as nd
 
 from ld_modules.las_to_file_creator import LasToFileCreator
+
+CUSTOM_NODATA = -32768
+CLASSIFY = False
 
 def _compute_height_cv(mean_map, std_map):
     """Return height coefficient of variation = std / mean (nan-safe)."""
@@ -20,10 +24,12 @@ def _compute_height_cv(mean_map, std_map):
     cv[mask] = std_map[mask] / mean_map[mask]
     return cv
 
-def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_factor: float = 0.2, downscale: bool = True,
-                       metrics: List[str] = None, debug: bool = True, options= None) -> Tuple[np.ndarray, List[str], object]:
+def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, classification: np.ndarray,
+                       down_scale_factor: float = 0.2, downscale: bool = True,
+                       metrics: List[str] = None, debug: bool = True, options=None) -> Tuple[np.ndarray, List[str], object]:
     """
     Compute point-cloud metrics aggregated per raster cell.
+    Only vegetation points (classes 3, 4, 5) are used for metric computation.
 
     Returns:
         stack: (nbands, H, W)
@@ -33,21 +39,38 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
         ['count','mean','median','std','p25','p75','p95','max','density']
     """
     if metrics is None:
-        metrics = ['count','mean','std','p25','p75','p95','max']
+        metrics = ['count', 'mean', 'std', 'p25', 'p75', 'p95', 'max']
 
-    width, height, col, row, x_s, y_s, transform = LasToFileCreator.get_raster_and_shifted(x, y, down_scale_factor, downscale)
+    # --- Filter vegetation points before rasterization ---
+    veg_classes = {3, 4, 5}
+    veg_mask = np.isin(classification, list(veg_classes))
+    x = x[veg_mask]
+    y = y[veg_mask]
+    z = z[veg_mask]
+    classification = classification[veg_mask]
 
+    # --- Raster geometry ---
+    width, height, col, row, x_s, y_s, transform = LasToFileCreator.get_raster_and_shifted(
+        x, y, down_scale_factor, downscale
+    )
+
+    # --- Create class map for later reference ---
+    class_array = np.full((height, width), np.nan, dtype=np.float32)
+    class_array[row, col] = classification
+    valid_mask = np.isin(class_array, list(veg_classes))
+
+    # --- DataFrame + aggregation ---
     df = pd.DataFrame({'row': row, 'col': col, 'z': np.asarray(z).astype(float)})
-    # group by row,col
-    grouped = df.groupby(['row','col'])['z']
-    agg = grouped.agg(['count','mean','std','max'])
-    # percentiles
+    grouped = df.groupby(['row', 'col'])['z']
+    agg = grouped.agg(['count', 'mean', 'std', 'max'])
+
+    # --- Percentiles ---
     p25 = grouped.quantile(0.25).rename('p25')
     p50 = grouped.quantile(0.50).rename('p50')
     p75 = grouped.quantile(0.75).rename('p75')
     p95 = grouped.quantile(0.95).rename('p95')
 
-    # prepare maps
+    # --- Initialize maps ---
     count_map = np.zeros((height, width), dtype=np.float32)
     mean_map = np.full((height, width), np.nan, dtype=np.float32)
     std_map = np.full((height, width), np.nan, dtype=np.float32)
@@ -57,29 +80,32 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
     p75_map = np.full((height, width), np.nan, dtype=np.float32)
     p95_map = np.full((height, width), np.nan, dtype=np.float32)
 
+    # --- Assign aggregated stats ---
+    if not agg.empty:
+        rows, cols = zip(*agg.index)
+        rows, cols = np.array(rows), np.array(cols)
+        count_map[rows, cols] = agg['count'].values
+        mean_map[rows, cols] = agg['mean'].values
+        std_map[rows, cols] = np.nan_to_num(agg['std'].values, nan=0.0)
+        max_map[rows, cols] = agg['max'].values
 
-    for (r,c), group in agg.iterrows():
-        if 0 <= r < height and 0 <= c < width:
-            count_map[r,c] = group['count']
-            mean_map[r,c] = group['mean']
-            std_map[r,c] = 0.0 if np.isnan(group['std']) else group['std']
-            max_map[r,c] = group['max']
+    # --- Percentile assignment ---
+    for series, target_map in [
+        (p25, p25_map),
+        (p50, p50_map),
+        (p75, p75_map),
+        (p95, p95_map),
+    ]:
+        if not series.empty:
+            rows, cols = zip(*series.index)
+            rows, cols = np.array(rows), np.array(cols)
+            target_map[rows, cols] = series.values
 
-    for (r,c), val in p25.items():
-        if 0 <= r < height and 0 <= c < width:
-            p25_map[r,c] = val
-    for (r,c), val in p50.items():
-        if 0 <= r < height and 0 <= c < width:
-            p50_map[r,c] = val
-    for (r,c), val in p75.items():
-        if 0 <= r < height and 0 <= c < width:
-            p75_map[r,c] = val
-    for (r,c), val in p95.items():
-        if 0 <= r < height and 0 <= c < width:
-            p95_map[r,c] = val
+    # --- Smoothed count and density ---
+    count_map = nd.uniform_filter(count_map, size=3, mode='constant', cval=0) * 9
+    density_map = count_map / 0.36  # points per 0.2m pixel²
 
-    density_map = count_map  # counts per pixel, caller can normalize by area
-
+    # --- Assemble outputs ---
     maps = {
         'count': count_map,
         'mean': mean_map,
@@ -92,21 +118,20 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, down_scale_f
         'density': density_map
     }
 
+    # --- Optional derived metrics ---
     if 'height_cv' in metrics:
         maps['height_cv'] = _compute_height_cv(mean_map, std_map)
 
-    stack_list = []
-    name_list = []
+    stack_list, name_list = [], []
     for m in metrics:
         if m in maps:
-            stack_list.append(maps[m][np.newaxis,...].astype(np.float32))
+            stack_list.append(maps[m][np.newaxis, ...].astype(np.float32))
             name_list.append(m)
 
     if len(stack_list) == 0:
         return np.zeros((0, height, width), dtype=np.float32), [], transform
 
     stack = np.vstack(stack_list)
-    stack = normalize_stack(stack)
 
     return stack, name_list, transform
 
@@ -116,6 +141,11 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
     """
     las = laspy.read(laz_path)
     x, y, z = las.x, las.y, las.z
+
+    if CLASSIFY:
+        classification = las.classification
+        classification = np.asarray(classification).astype(int)
+
     basename = os.path.splitext(os.path.basename(laz_path))[0]
     out_path = os.path.join(out_folder, basename + "_pc_metrics.tif")
 
@@ -123,8 +153,7 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
         print(f"{out_path} already processed..")
         #return
 
-    stack, names, transform = compute_pc_metrics(x, y, z, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics, debug=debug)
-
+    stack, names, transform = compute_pc_metrics(x, y, z, classification=classification, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics, debug=debug)
     stack = normalize_stack(stack)
 
     # Save histogram plots
@@ -135,6 +164,10 @@ def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = Non
         if debug: print("[pc] No metrics selected")
         return
 
-    safe_update_raster_bands(out_path, stack, names, transform, crs="EPSG:25832", dtype=np.float32, debug=debug)
+    stack = np.where(stack == np.nan, CUSTOM_NODATA, stack)
+
+    safe_update_raster_bands(out_path, stack, names, transform, crs="EPSG:25832", dtype=np.float32, debug=debug, use_gpu_interp=False)
 
     if debug: print(f"[pc] Saved PC metrics to {out_path}")
+
+

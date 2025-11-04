@@ -24,6 +24,7 @@ from ld_modules.las_to_file_creator import LasToFileCreator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 CUSTOM_NODATA = -32768
+CLASSIFY = False
 
 def save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: rasterio.transform.Affine, crs: str):
     """
@@ -299,17 +300,18 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
     os.makedirs(os.path.dirname(gray_path), exist_ok=True)
     gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
 
-    # Find mask
-    mask_path = find_matching_mask(geotiff_path, mask_folder)
-    with rasterio.open(mask_path) as src:
-        mask_arr = src.read(1).astype(bool)  # True for vegetation pixels
-    if debug:
-        print(f"[rgb] Mask loaded: {mask_path}, shape={mask_arr.shape}")
+    if CLASSIFY:
+        # Find mask
+        mask_path = find_matching_mask(geotiff_path, mask_folder)
+        with rasterio.open(mask_path) as src:
+            mask_arr = src.read(1).astype(bool)  # True for vegetation pixels
+        if debug:
+            print(f"[rgb] Mask loaded: {mask_path}, shape={mask_arr.shape}")
 
-    mask_arr = binary_erosion(mask_arr, structure=np.ones((3,3)))
+        mask_arr = binary_erosion(mask_arr, structure=np.ones((3,3)))
 
-    # Apply mask to grayscale
-    gray_array = np.where(mask_arr, gray_array, np.nan)
+        # Apply mask to grayscale
+        gray_array = np.where(mask_arr, gray_array, np.nan)
 
     # --- Preserve original band descriptors ---
     index_bands = []
@@ -324,6 +326,7 @@ def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, opt
     if os.path.exists(out_path):
         print(f"[rgb] Metrics already exist for {geotiff_path} at {out_path}")
         stack, names = load_existing_stack(out_path)
+        return
     else:
         stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
         stack = normalize_stack(stack)
