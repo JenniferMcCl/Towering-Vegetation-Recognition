@@ -17,8 +17,7 @@ from ld_modules.tree_detector import TreeDetector
 import os
 import glob
 from ld_modules.point_cloud_ops import PointCloudOps
-from concurrent.futures import ProcessPoolExecutor, as_completed
-from functools import partial
+from joblib import Parallel, delayed
 
 import rasterio
 
@@ -118,17 +117,15 @@ def cluster_by_class(parallel=True):
             print(f"[ERROR] {base_name}: {e}")
 
     if parallel:
-        max_workers = 28
-        print(f"Running in parallel mode with {max_workers} workers.")
-        with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(process_file, p): p for p in laz_files}
-            for future in as_completed(futures):
-                pass  # print already handled inside process_file
+        n_jobs = 28
+        print(f"Running in parallel mode with {n_jobs} workers.")
+        Parallel(n_jobs=n_jobs, backend="loky")(
+            delayed(process_file)(p) for p in laz_files
+        )
     else:
         print("Running in sequential mode.")
         for las_path in laz_files:
             process_file(las_path)
-
 
 if __name__ == "__main__":
     #main()
