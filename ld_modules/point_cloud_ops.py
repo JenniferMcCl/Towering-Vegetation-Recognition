@@ -15,7 +15,7 @@ import geopandas as gpd
 import geojson
 import laspy
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point, Polygon, MultiPoint
 from scipy.spatial import ConvexHull
 from sklearn.neighbors import NearestNeighbors
 from sklearn.cluster import DBSCAN
@@ -45,6 +45,13 @@ class PointCloudOps:
         7: (255, 165, 0),    # Objects over ground
         8: (0, 0, 255),      # Water
         9: (255, 255, 0),    # Bridges/Other
+    }
+
+    DEFAULT_CLASS_COLOR_MAP_2 = {
+        2: (150, 150, 150),  # Ground
+        3: (0, 255, 0),  # Low vegetation
+        4: (0, 128, 0),  # Medium vegetation
+        5: (0, 64, 0),  # High vegetation
     }
 
     @staticmethod
@@ -238,104 +245,36 @@ class PointCloudOps:
             geojson.dump(fc, f)
 
     @staticmethod
-    def create_geojson_from_las_with_dbscan(las_path, eps=0.5, min_samples=10,
-                                            class_color_map=None, output_geojson_path=None):
-        """
-        Clusters LAS point cloud per class using DBSCAN and outputs GeoJSON polygons.
-        """
-        if class_color_map is None:
-            class_color_map = PointCloudOps.DEFAULT_CLASS_COLOR_MAP
-
-        las = laspy.read(las_path)
-        points = np.vstack((las.x, las.y, las.z)).T
-        classifications = las.classification
-
-        features = []
-
-        for class_id in np.unique(classifications):
-            class_mask = classifications == class_id
-            class_points = points[class_mask]
-
-            if len(class_points) < min_samples:
-                continue
-
-            db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points)
-            labels = db.labels_
-            n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
-
-            for cluster_id in range(n_clusters):
-                cluster_mask = labels == cluster_id
-                cluster_points = class_points[cluster_mask]
-
-                if len(cluster_points) < 3:
-                    continue
-
-                try:
-                    hull = ConvexHull(cluster_points[:, :2])
-                    polygon = Polygon(cluster_points[hull.vertices][:, :2])
-                except Exception:
-                    continue
-
-                color = class_color_map.get(int(class_id), (255, 255, 255))
-                r, g, b = color
-
-                feature = geojson.Feature(
-                    geometry=polygon,
-                    properties={
-                        "class_id": int(class_id),
-                        "color_r": r,
-                        "color_g": g,
-                        "color_b": b,
-                        "cluster_size": int(len(cluster_points)),
-                    }
-                )
-                features.append(feature)
-
-        feature_collection = geojson.FeatureCollection(features)
-        feature_collection["crs"] = {
-            "type": "name",
-            "properties": {
-                "name": "urn:ogc:def:crs:EPSG::25832"
-            }
-        }
-
-        if output_geojson_path:
-            with open(output_geojson_path, 'w') as f:
-                geojson.dump(feature_collection, f)
-
-        return feature_collection
-
-    @staticmethod
     def classify_and_color(las_path, output_type, output_path):
-        """
-        Colors LAS file and/or outputs GeoJSON by classification.
-
-        :param las_path: Path to LAS file.
-        :param output_type: 'geojson', 'las', or 'all'.
-        :param output_path: Output file path prefix.
-        """
         start_time = datetime.datetime.now()
 
         las = laspy.read(las_path)
         if not hasattr(las, 'classification'):
             raise ValueError("LAS file has no 'classification' field.")
 
-        classes = las.classification
-        colors = np.zeros((len(classes), 3), dtype=np.uint16)
+        classes = las.classification.astype(np.uint8)
 
+        # Vectorized color mapping
+        max_class = int(classes.max()) + 1
+        lut = np.zeros((max_class, 3), dtype=np.uint16)
         for cls_id, rgb in PointCloudOps.DEFAULT_CLASS_COLOR_MAP.items():
-            idxs = np.where(classes == cls_id)
-            colors[idxs] = rgb
+            if cls_id < max_class:
+                lut[cls_id] = rgb
 
+        colors = lut[classes]
+
+        # Assign color once
         if output_type in ['las', 'all']:
-            las.red = colors[:, 0]
-            las.green = colors[:, 1]
-            las.blue = colors[:, 2]
+            las.red, las.green, las.blue = colors[:, 0], colors[:, 1], colors[:, 2]
             las.write(output_path + ".las")
             print(f"✅ Colored LAS file written to {output_path}.las")
 
+        # Pass LAS object directly to avoid reread
         if output_type in ['geojson', 'all']:
-            PointCloudOps.create_geojson_from_las_with_dbscan(las_path, output_geojson_path=output_path + ".json")
+            PointCloudOps.create_geojson_from_las_with_dbscan(
+                las,
+                output_geojson_path=output_path + ".json"
+            )
             print(f"✅ GeoJSON file written to {output_path}.json")
 
         if output_type not in ['geojson', 'las', 'all']:
@@ -343,6 +282,74 @@ class PointCloudOps:
 
         elapsed = datetime.datetime.now() - start_time
         print(f"Processing time: {elapsed.total_seconds():.2f} seconds")
+
+    @staticmethod
+    def create_geojson_from_las_with_dbscan(las, eps=0.5, min_samples=10,
+                                            class_color_map=None, output_geojson_path=None):
+        if class_color_map is None:
+            class_color_map = PointCloudOps.DEFAULT_CLASS_COLOR_MAP
+
+        points = np.column_stack((las.x, las.y, las.z))
+        classifications = las.classification
+        unique_classes = np.unique(classifications)
+
+        features = []
+
+        for class_id in unique_classes:
+            mask = classifications == class_id
+            class_points = points[mask]
+            if len(class_points) < min_samples:
+                continue
+
+            # 2D clustering only (massive speedup)
+            #db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points[:, :2])
+            db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points)
+            labels = db.labels_
+
+            for cluster_id in np.unique(labels):
+                if cluster_id == -1:
+                    continue
+
+                cluster_points = class_points[labels == cluster_id]
+                if len(cluster_points) < 3:
+                    continue
+
+                # Fast convex hull
+                hull_geom = MultiPoint(cluster_points[:, :2]).convex_hull
+                z_min = float(cluster_points[:, 2].min())
+                z_max = float(cluster_points[:, 2].max())
+                z_mean = float(cluster_points[:, 2].mean())
+                z_range = z_max - z_min
+
+                color = class_color_map.get(int(class_id), (255, 255, 255))
+                feature = geojson.Feature(
+                    geometry=hull_geom,
+                    properties={
+                        "class_id": int(class_id),
+                        "cluster_id": int(cluster_id),
+                        "point_count": int(len(cluster_points)),
+                        "z_min": z_min,
+                        "z_max": z_max,
+                        "z_mean": z_mean,
+                        "z_range": z_range,
+                        "color_r": int(color[0]),
+                        "color_g": int(color[1]),
+                        "color_b": int(color[2]),
+                    }
+                )
+                features.append(feature)
+
+        feature_collection = geojson.FeatureCollection(features)
+        feature_collection["crs"] = {
+            "type": "name",
+            "properties": {"name": "urn:ogc:def:crs:EPSG::25832"}
+        }
+
+        if output_geojson_path:
+            with open(output_geojson_path, 'w') as f:
+                geojson.dump(feature_collection, f)
+
+        return feature_collection
 
     @staticmethod
     def plot_points_nearest_neighbors(las_path):

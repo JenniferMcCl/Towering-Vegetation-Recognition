@@ -14,6 +14,11 @@ from ld_modules.las_to_file_creator import LasToFileCreator
 from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.plant_cluster_detector import PlantClusterDetector
 from ld_modules.tree_detector import TreeDetector
+import os
+import glob
+from ld_modules.point_cloud_ops import PointCloudOps
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
 
 import rasterio
 
@@ -24,7 +29,6 @@ def main():
     lidar_folder_fuubio = "/home/mcclelland/application_data/project_external/lidar_fuubio/"
     experim_output_folder = "/home/mcclelland/application_data/project_external/results_fuubio/"
     cropped_output = "/home/mcclelland/application_data/project_external/results_fuubio/"
-
 
     path_tile = lidar_folder_fuubio + "1km_556_5929.laz"
     path_cropped =cropped_output + "1km_555_5929_crop_n.laz"
@@ -89,10 +93,46 @@ def main():
 
     print("Success!")
 
+def cluster_by_class(parallel=True):
+    BASE_FOLDER = "/data/mcclelland/processed/db_data/"
+    INPUT_LAZ_FOLDER = os.path.join(BASE_FOLDER, "data/norm/")
+    OUTPUT_FOLDER = "/data/mcclelland/processed/dl_metrics/classified_polys/"
+    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+
+    laz_files = sorted(
+        glob.glob(os.path.join(INPUT_LAZ_FOLDER, "*.laz")) +
+        glob.glob(os.path.join(INPUT_LAZ_FOLDER, "*.las"))
+    )
+
+    if not laz_files:
+        print("No LAZ/LAS files found.")
+        return
+
+    def process_file(las_path):
+        base_name = os.path.splitext(os.path.basename(las_path))[0].replace("_norm", "")
+        output_path = os.path.join(OUTPUT_FOLDER, base_name)
+        try:
+            PointCloudOps.classify_and_color(las_path, "geojson", output_path)
+            print(f"[OK] {base_name}")
+        except Exception as e:
+            print(f"[ERROR] {base_name}: {e}")
+
+    if parallel:
+        max_workers = 28
+        print(f"Running in parallel mode with {max_workers} workers.")
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            futures = {executor.submit(process_file, p): p for p in laz_files}
+            for future in as_completed(futures):
+                pass  # print already handled inside process_file
+    else:
+        print("Running in sequential mode.")
+        for las_path in laz_files:
+            process_file(las_path)
 
 
 if __name__ == "__main__":
-    main()
+    #main()
+    cluster_by_class(parallel=True)
 
 
 
