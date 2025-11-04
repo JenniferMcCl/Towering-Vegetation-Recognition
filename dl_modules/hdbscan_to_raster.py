@@ -9,6 +9,10 @@ import json
 from math import atan2, degrees
 from typing import Optional, Tuple, List
 
+import geopandas as gpd
+from rasterio import features
+from rasterio.enums import Resampling
+
 import numpy as np
 import rasterio
 from rasterio.features import rasterize
@@ -117,7 +121,6 @@ def _rasterize_and_fill(geoms, transform, shape, dilation_iters: int = 0):
         return id_map, dilated_mask
     return id_map, base_mask
 
-
 def _process_polygons(poly_file, bands, transform, shape, dilation_iters, nodata_value, debug):
     geoms, props_list = _load_geojson(poly_file)
     if not geoms:
@@ -203,11 +206,112 @@ def _process_watersheds(wat_file, bands, transform, shape, dilation_iters, nodat
     bands[10] = mask.astype(np.float32)
     return bands
 
+def _process_classified(class_file, bands, transform, shape_hw, nodata_value, debug=False):
+    """
+    Process classified GeoJSON polygons and fill raster bands with their metrics.
+
+    Adds:
+        - classified_area_m2
+        - classified_point_count
+        - classified_length_m
+        - classified_width_m
+        - optional mask band (index 14) for visualization
+
+    Args:
+        class_file: Path to classified GeoJSON (e.g. from PointCloudOps.classify_and_color).
+        bands: existing numpy stack (nbands, H, W).
+        transform: affine transform of the raster grid.
+        shape_hw: (height, width)
+        nodata_value: value to assign to missing pixels.
+        debug: whether to print info/logging.
+
+    Returns:
+        Updated `bands` array.
+    """
+    height, width = shape_hw
+
+    try:
+        gdf = gpd.read_file(class_file)
+    except Exception as e:
+        if debug:
+            print(f" Could not read {class_file}: {e}")
+        return bands
+
+    if gdf.empty:
+        if debug:
+            print(f"No polygons found in {class_file}")
+        return bands
+
+    # Ensure geometries are valid
+    gdf = gdf[gdf.geometry.notnull()].copy()
+    gdf["geometry"] = gdf.geometry.buffer(0)
+
+    n = len(gdf)
+    if debug:
+        print(f"Processing {n} classified polygons from {class_file}")
+
+    # Compute metrics per polygon
+    areas = gdf.geometry.area.values.astype(np.float32)
+    point_counts = gdf.get("cluster_size", gdf.get("point_count", np.zeros(n))).astype(np.float32)
+    widths = np.zeros(n, dtype=np.float32)
+    heights = np.zeros(n, dtype=np.float32)
+    lengths = np.zeros(n, dtype=np.float32)
+
+    for i, geom in enumerate(gdf.geometry):
+        if geom.is_empty:
+            continue
+        try:
+            minx, miny, maxx, maxy = geom.bounds
+            w = maxx - minx
+            h = maxy - miny
+            widths[i] = w
+            heights[i] = h
+            lengths[i] = max(w, h)
+        except Exception:
+            continue
+
+    # Rasterize polygon IDs
+    id_map = features.rasterize(
+        [(geom, i + 1) for i, geom in enumerate(gdf.geometry)],
+        out_shape=(height, width),
+        transform=transform,
+        fill=-1,
+        dtype=np.int32
+    )
+
+    valid = id_map > 0
+    if not np.any(valid):
+        if debug:
+            print("No valid polygon coverage in raster extent.")
+        return bands
+
+    idxs = id_map[valid].astype(np.int64)
+    # Append new metrics to the band stack (indexes: 11–14)
+    # Ensure there is enough space
+    required_bands = 16  # up to classified_width_m
+    if bands.shape[0] < required_bands:
+        pad = required_bands - bands.shape[0]
+        bands = np.concatenate([bands, np.full((pad, height, width), nodata_value, dtype=np.float32)], axis=0)
+
+    # --- Create binary mask (1 where polygon exists) ---
+    mask = (id_map > -1).astype(np.float32)
+
+    bands[11, valid] = areas[idxs]
+    bands[12, valid] = point_counts[idxs]
+    bands[13, valid] = lengths[idxs]
+    bands[14, valid] = widths[idxs]
+    bands[15, :, :] = mask
+
+    if debug:
+        print(f"Added classified metrics and mask bands: area, count, length, width, mask_classified")
+
+    return bands
 
 def create_metrics(tile_id: str,
                    poly_file: str,
                    line_file: Optional[str],
                    watershed_file: Optional[str],
+                   class_file: Optional[str],
                    mask_folder: str,
                    output_folder: str,
                    dilation_iters: int = DILATION_ITERS_DEFAULT,
@@ -221,6 +325,7 @@ def create_metrics(tile_id: str,
     out_file = os.path.join(output_folder, f"{tile_id}_vector_metrics.tif")
     if os.path.exists(out_file):
         print(f"[VEC] Tile {tile_id} already processed as {out_file}.")
+        return
 
     mask_path = os.path.join(mask_folder, f"1km_{tile_id}_norm_mask.tif")
     if not os.path.exists(mask_path):
@@ -240,11 +345,13 @@ def create_metrics(tile_id: str,
         bands = _process_lines(line_file, bands, transform, (height, width), dilation_iters, nodata_value, debug)
     if watershed_file and os.path.exists(watershed_file):
         bands = _process_watersheds(watershed_file, bands, transform, (height, width), dilation_iters, nodata_value, scale_watershed, debug)
+    if class_file and os.path.exists(class_file):
+        bands = _process_classified(class_file, bands, transform, (height, width), dilation_iters, nodata_value, scale_watershed, debug)
 
     names = [
         "polygon_area_m2","polygon_point_count","polygon_length_m","polygon_width_bb_m",
         "line_length_m","line_orientation_deg","mask_polygon","mask_line",
-        "watershed_area_m2","watershed_height_scaled","mask_watershed"]
+        "watershed_area_m2","watershed_height_scaled","mask_watershed", "classified_area_m2", "classified_point_count", "classified_length_m", "classified_width_m"]
 
     write_bands = normalize_stack(bands)
 
@@ -253,7 +360,7 @@ def create_metrics(tile_id: str,
     hist_folder = os.path.join(output_folder, "histograms")
     save_histograms(write_bands, names, hist_folder, tile_id)
 
-    safe_update_raster_bands(out_file, write_bands, names, transform, crs, dtype=np.float32, debug=debug)
+    safe_update_raster_bands(out_file, write_bands, names, transform, crs, dtype=np.float32, debug=debug, use_gpu_interp=False)
 
     if debug:
         print(f"[VEC] Finished tile {tile_id}")
@@ -262,6 +369,7 @@ def create_metrics(tile_id: str,
 def rasterize_vector_metrics(n_jobs: int, polygon_folder: str,
                              line_folder: str,
                              watershed_folder: str,
+                             classified_folder: str,
                              mask_folder: str,
                              output_folder: str,
                              dilation_iters: int = DILATION_ITERS_DEFAULT,
@@ -274,10 +382,12 @@ def rasterize_vector_metrics(n_jobs: int, polygon_folder: str,
     poly_files = glob.glob(os.path.join(polygon_folder, "*.geojson"))
     line_files = glob.glob(os.path.join(line_folder, "*.geojson"))
     wat_files = glob.glob(os.path.join(watershed_folder, "*.geojson"))
+    class_files = glob.glob(os.path.join(classified_folder, "*.geojson"))
 
     poly_map = {extract_id_from_fname(p): p for p in poly_files}
     line_map = {extract_id_from_fname(l): l for l in line_files}
     wat_map = {extract_id_from_fname(w): w for w in wat_files}
+    class_map = {extract_id_from_fname(w): w for w in class_files}
 
     tile_ids = sorted(poly_map.keys())
     if len(tile_ids) == 0:
@@ -289,12 +399,13 @@ def rasterize_vector_metrics(n_jobs: int, polygon_folder: str,
         poly_file = poly_map[tid]
         line_file = line_map.get(tid, None)
         wat_file = wat_map.get(tid, None)
-        tasks.append((tid, poly_file, line_file, wat_file))
+        class_file = class_map.get(tid, None)
+        tasks.append((tid, poly_file, line_file, wat_file, class_file))
 
     # simple sequential or joblib parallel
     if n_jobs is None or n_jobs <= 1:
-        for tid, poly_file, line_file, wat_file in tasks:
-            create_metrics(tid, poly_file, line_file, wat_file, mask_folder, output_folder,
+        for tid, poly_file, line_file, wat_file, class_file in tasks:
+            create_metrics(tid, poly_file, line_file, wat_file, class_file, mask_folder, output_folder,
                            dilation_iters=dilation_iters, scale_watershed=scale_watershed,
                            nodata_value=nodata_value, debug=True)
     else:
