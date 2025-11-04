@@ -129,6 +129,12 @@ Hedgerow:  ========
 
 ## LiDAR POINT CLOUD HEIGHT METRICS
 
+- **Number of Points in 3x3 window**
+
+```python
+number_of_points
+```
+
 - **Max / Mean / Std**
 
 ```python
@@ -146,7 +152,7 @@ P25, P50, P75, P95 = np.percentile(z_i, [25, 50, 75, 95])
 - **Density per pixel**  
 
 ```python
-D = number_of_points / pixel_area
+D = number_of_points / 3x3_pixel_area
 ```
 
 - **Height Coefficient of Variation (CV)**
