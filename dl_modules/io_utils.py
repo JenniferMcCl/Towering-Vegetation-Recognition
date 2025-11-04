@@ -122,14 +122,15 @@ def normalize_stack(stack: np.ndarray, nodata: float = -32768) -> np.ndarray:
 
     for i in range(stack.shape[0]):
         band = stack[i]
-        mask = band != nodata                  # <- exclude nodata from stats
+        mask = (band != nodata) & np.isfinite(band)
         valid = band[mask]
 
         if valid.size > 0:                     # if any valid values exist
             vmin, vmax = valid.min(), valid.max()
             if vmax > vmin:
-                norm = (band - vmin) / (vmax - vmin)
-                norm[~mask] = nodata           # restore nodata, or could use np.nan
+                norm = np.full_like(band, nodata, dtype=np.float32)
+                norm[mask] = (band[mask] - vmin) / (vmax - vmin)
+                norm[mask] = np.clip(norm[mask], 0.0, 1.0)
                 norm_stack[i] = norm
             else:
                 norm_stack[i] = band.astype(np.float32)  # constant band
