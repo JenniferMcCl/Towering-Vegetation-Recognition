@@ -41,23 +41,25 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, classificati
     if metrics is None:
         metrics = ['count', 'mean', 'std', 'p25', 'p75', 'p95', 'max']
 
-    # --- Filter vegetation points before rasterization ---
-    veg_classes = {3, 4, 5}
-    veg_mask = np.isin(classification, list(veg_classes))
-    x = x[veg_mask]
-    y = y[veg_mask]
-    z = z[veg_mask]
-    classification = classification[veg_mask]
+    if CLASSIFY:
+        # --- Filter vegetation points before rasterization ---
+        veg_classes = {3, 4, 5}
+        veg_mask = np.isin(classification, list(veg_classes))
+        x = x[veg_mask]
+        y = y[veg_mask]
+        z = z[veg_mask]
+        classification = classification[veg_mask]
 
     # --- Raster geometry ---
     width, height, col, row, x_s, y_s, transform = LasToFileCreator.get_raster_and_shifted(
         x, y, down_scale_factor, downscale
     )
 
-    # --- Create class map for later reference ---
-    class_array = np.full((height, width), np.nan, dtype=np.float32)
-    class_array[row, col] = classification
-    valid_mask = np.isin(class_array, list(veg_classes))
+    if CLASSIFY:
+        # --- Create class map for later reference ---
+        class_array = np.full((height, width), np.nan, dtype=np.float32)
+        class_array[row, col] = classification
+        valid_mask = np.isin(class_array, list(veg_classes))
 
     # --- DataFrame + aggregation ---
     df = pd.DataFrame({'row': row, 'col': col, 'z': np.asarray(z).astype(float)})
