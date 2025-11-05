@@ -32,14 +32,15 @@ INPUT_LAZ_FOLDER = f"{BASE_FOLDER}data/norm/"
 INPUT_RGB_FOLDER = f"{BASE_FOLDER}data/all_bands_r/"
 MASK_FOLDER = f"{BASE_FOLDER}data/mask/"
 
-OUTPUT_PC_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/pc/"
-OUTPUT_RGB_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/rgb/"
-OUTPUT_VEC_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/vector/"
+BASE_METRICS_FOLDER = "/data/mcclelland/processed/dl_metrics/"
+OUTPUT_PC_METRICS_FOLDER = f"{BASE_METRICS_FOLDER}pc/"
+OUTPUT_RGB_METRICS_FOLDER = f"{BASE_METRICS_FOLDER}rgb/"
+OUTPUT_VEC_METRICS_FOLDER = f"{BASE_METRICS_FOLDER}vector/"
 
 path_to_polys = f"{BASE_FOLDER}data/hdbscan_polys/"
 path_to_lines = f"{BASE_FOLDER}data/hdbscan_lines/"
 path_to_watershed = f"{BASE_FOLDER}data/watershed/"
-path_to_masks = f"{BASE_FOLDER}data/mask/"
+path_to_classified = f"{BASE_METRICS_FOLDER}classified_polys/"
 
 
 def _process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_options, pc_metrics, use_gpu_interp):
@@ -90,7 +91,8 @@ def create_vec_metrics(n_jobs=4):
     rasterize_vector_metrics(n_jobs, path_to_polys,
                              path_to_lines,
                              path_to_watershed,
-                             path_to_masks,
+                             path_to_classified,
+                             MASK_FOLDER,
                              OUTPUT_VEC_METRICS_FOLDER)
 
 
