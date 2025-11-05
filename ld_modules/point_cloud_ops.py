@@ -267,13 +267,13 @@ class PointCloudOps:
         if output_type in ['las', 'all']:
             las.red, las.green, las.blue = colors[:, 0], colors[:, 1], colors[:, 2]
             las.write(output_path + ".las")
-            print(f"✅ Colored LAS file written to {output_path}.las")
+            print(f"Colored LAS file written to {output_path}.las")
 
         # Pass LAS object directly to avoid reread
         if output_type in ['geojson', 'all']:
             PointCloudOps.create_geojson_from_las_with_dbscan(
                 las,
-                output_geojson_path=output_path + ".json"
+                output_geojson_path=output_path + ".geojson"
             )
             print(f"✅ GeoJSON file written to {output_path}.json")
 
@@ -284,7 +284,7 @@ class PointCloudOps:
         print(f"Processing time: {elapsed.total_seconds():.2f} seconds")
 
     @staticmethod
-    def create_geojson_from_las_with_dbscan(las, eps=0.5, min_samples=10,
+    def create_geojson_from_las_with_dbscan(las, eps=1.0, min_samples=25,
                                             class_color_map=None, output_geojson_path=None):
         if class_color_map is None:
             class_color_map = PointCloudOps.DEFAULT_CLASS_COLOR_MAP
