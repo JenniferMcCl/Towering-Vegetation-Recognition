@@ -264,10 +264,10 @@ class PointCloudOps:
         colors = lut[classes]
 
         # Assign color once
-        if output_type in ['las', 'all']:
+        if output_type in ['laz', 'all']:
             las.red, las.green, las.blue = colors[:, 0], colors[:, 1], colors[:, 2]
-            las.write(output_path + ".las")
-            print(f"Colored LAS file written to {output_path}.las")
+            las.write(output_path + ".laz")
+            print(f"Colored LAS file written to {output_path}.laz")
 
         # Pass LAS object directly to avoid reread
         if output_type in ['geojson', 'all']:
@@ -275,10 +275,10 @@ class PointCloudOps:
                 las,
                 output_geojson_path=output_path + ".geojson"
             )
-            print(f"✅ GeoJSON file written to {output_path}.json")
+            print(f"GeoJSON file written to {output_path}.geojson")
 
-        if output_type not in ['geojson', 'las', 'all']:
-            raise ValueError("output_type must be 'geojson', 'las' or 'all'")
+        if output_type not in ['geojson', 'laz', 'all']:
+            raise ValueError("output_type must be 'geojson', 'laz' or 'all'")
 
         elapsed = datetime.datetime.now() - start_time
         print(f"Processing time: {elapsed.total_seconds():.2f} seconds")
