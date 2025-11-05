@@ -206,17 +206,15 @@ def _process_watersheds(wat_file, bands, transform, shape, dilation_iters, nodat
     bands[10] = mask.astype(np.float32)
     return bands
 
-def _process_classified(class_file, bands, transform, shape_hw, nodata_value, debug=False):
+def _process_classified(class_file, bands, transform, shape_hw, nodata_value, debug=False, min_area=1.5):
     """
     Process classified GeoJSON polygons and fill raster bands with their metrics.
-
     Adds:
         - classified_area_m2
         - classified_point_count
         - classified_length_m
         - classified_width_m
-        - optional mask band (index 14) for visualization
-
+        - mask_classified (index 15)
     Args:
         class_file: Path to classified GeoJSON (e.g. from PointCloudOps.classify_and_color).
         bands: existing numpy stack (nbands, H, W).
@@ -224,7 +222,7 @@ def _process_classified(class_file, bands, transform, shape_hw, nodata_value, de
         shape_hw: (height, width)
         nodata_value: value to assign to missing pixels.
         debug: whether to print info/logging.
-
+        min_area: polygons smaller than this (in map units²) will be ignored.
     Returns:
         Updated `bands` array.
     """
@@ -234,24 +232,31 @@ def _process_classified(class_file, bands, transform, shape_hw, nodata_value, de
         gdf = gpd.read_file(class_file)
     except Exception as e:
         if debug:
-            print(f" Could not read {class_file}: {e}")
+            print(f"Could not read {class_file}: {e}")
         return bands
 
-    if gdf.empty:
+    if gdf.empty or gdf.geometry.isnull().all():
         if debug:
-            print(f"No polygons found in {class_file}")
+            print(f"No valid polygons in {class_file}")
         return bands
 
-    # Ensure geometries are valid
+    # Ensure valid geometries
     gdf = gdf[gdf.geometry.notnull()].copy()
     gdf["geometry"] = gdf.geometry.buffer(0)
+
+    # --- Filter small polygons ---
+    gdf["area"] = gdf.geometry.area.astype(np.float32)
+    gdf = gdf[gdf["area"] >= min_area]
+    if gdf.empty:
+        if debug:
+            print(f"All polygons smaller than min_area={min_area} m² skipped.")
+        return bands
 
     n = len(gdf)
     if debug:
         print(f"Processing {n} classified polygons from {class_file}")
 
-    # Compute metrics per polygon
-    areas = gdf.geometry.area.values.astype(np.float32)
+    # --- Compute metrics per polygon ---
     point_counts = gdf.get("cluster_size", gdf.get("point_count", np.zeros(n))).astype(np.float32)
     widths = np.zeros(n, dtype=np.float32)
     heights = np.zeros(n, dtype=np.float32)
@@ -262,48 +267,51 @@ def _process_classified(class_file, bands, transform, shape_hw, nodata_value, de
             continue
         try:
             minx, miny, maxx, maxy = geom.bounds
-            w = maxx - minx
-            h = maxy - miny
-            widths[i] = w
-            heights[i] = h
-            lengths[i] = max(w, h)
+            w, h = maxx - minx, maxy - miny
+            widths[i], heights[i], lengths[i] = w, h, max(w, h)
         except Exception:
             continue
 
-    # Rasterize polygon IDs
+    # --- Sort polygons by area descending ---
+    # Ensures large polygons overwrite smaller ones during rasterization
+    gdf = gdf.sort_values("area", ascending=False).reset_index(drop=True)
+
+    # --- Rasterize polygons by their (1-based) index ---
     id_map = features.rasterize(
-        [(geom, i + 1) for i, geom in enumerate(gdf.geometry)],
+        ((geom, i) for i, geom in enumerate(gdf.geometry)),
         out_shape=(height, width),
         transform=transform,
         fill=-1,
         dtype=np.int32
     )
 
-    valid = id_map > 0
+    valid = id_map > -1
     if not np.any(valid):
         if debug:
-            print("No valid polygon coverage in raster extent.")
+            print("No valid classified polygons intersect raster extent.")
         return bands
 
     idxs = id_map[valid].astype(np.int64)
-    # Append new metrics to the band stack (indexes: 11–14)
-    # Ensure there is enough space
-    required_bands = 16  # up to classified_width_m
+    required_bands = 16  # up to mask_classified
     if bands.shape[0] < required_bands:
         pad = required_bands - bands.shape[0]
-        bands = np.concatenate([bands, np.full((pad, height, width), nodata_value, dtype=np.float32)], axis=0)
+        bands = np.concatenate(
+            [bands, np.full((pad, height, width), nodata_value, dtype=np.float32)],
+            axis=0
+        )
 
-    # --- Create binary mask (1 where polygon exists) ---
+    # --- Binary mask for polygon coverage ---
     mask = (id_map > -1).astype(np.float32)
 
-    bands[11, valid] = areas[idxs]
+    # --- Assign metrics to pixels based on largest-overlapping polygon ---
+    bands[11, valid] = gdf["area"].values[idxs]
     bands[12, valid] = point_counts[idxs]
     bands[13, valid] = lengths[idxs]
     bands[14, valid] = widths[idxs]
     bands[15, :, :] = mask
 
     if debug:
-        print(f"Added classified metrics and mask bands: area, count, length, width, mask_classified")
+        print(f"Added classified metrics and mask bands. Skipped polygons < {min_area} m².")
 
     return bands
 
@@ -336,7 +344,7 @@ def create_metrics(tile_id: str,
         transform, crs = src.transform, src.crs
         height, width = src.height, src.width
 
-    bands = np.full((11, height, width), nodata_value, dtype=np.float32)
+    bands = np.full((16, height, width), nodata_value, dtype=np.float32)
 
     # process each vector type
     if poly_file and os.path.exists(poly_file):
@@ -346,7 +354,7 @@ def create_metrics(tile_id: str,
     if watershed_file and os.path.exists(watershed_file):
         bands = _process_watersheds(watershed_file, bands, transform, (height, width), dilation_iters, nodata_value, scale_watershed, debug)
     if class_file and os.path.exists(class_file):
-        bands = _process_classified(class_file, bands, transform, (height, width), dilation_iters, nodata_value, scale_watershed, debug)
+        bands = _process_classified(class_file, bands, transform, (height, width), nodata_value, debug)
 
     names = [
         "polygon_area_m2","polygon_point_count","polygon_length_m","polygon_width_bb_m",
@@ -366,7 +374,8 @@ def create_metrics(tile_id: str,
         print(f"[VEC] Finished tile {tile_id}")
     return out_file
 
-def rasterize_vector_metrics(n_jobs: int, polygon_folder: str,
+def rasterize_vector_metrics(n_jobs: int,
+                             polygon_folder: str,
                              line_folder: str,
                              watershed_folder: str,
                              classified_folder: str,
@@ -411,9 +420,9 @@ def rasterize_vector_metrics(n_jobs: int, polygon_folder: str,
     else:
         from joblib import Parallel, delayed
         Parallel(n_jobs=n_jobs)(
-            delayed(create_metrics)(tid, poly_file, line_file, wat_file, mask_folder, output_folder,
+            delayed(create_metrics)(tid, poly_file, line_file, wat_file, class_file, mask_folder, output_folder,
                                     dilation_iters, scale_watershed, nodata_value, True)
-            for tid, poly_file, line_file, wat_file in tasks
+            for tid, poly_file, line_file, wat_file, class_file in tasks
         )
 
     print("[VEC] All tiles processed.")
