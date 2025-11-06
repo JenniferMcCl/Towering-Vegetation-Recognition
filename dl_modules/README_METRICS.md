@@ -172,15 +172,16 @@ Where `(r, c)` are row/col indices, `res` = pixel size.
 
 ---
 
-## VECTOR METRICS (POLYGONS, LINES, WATERSHED)
+## VECTOR METRICS (POLYGONS, LINES, WATERSHED, CLASSIFIED)
 
-### Polygon Metrics
+### Polygon Metrics (HDBSCAN derived)
 
 - **Area:**  
 ```python
 area = polygon.area
 ```
 - **Point Count:** number of sampled points inside polygon  
+
 - **Bounding Box Width/Height:**  
 ```python
 width = maxx - minx
@@ -190,7 +191,7 @@ height = maxy - miny
 
 ---
 
-### Line Metrics
+### Line Metrics (HDBSCAN + Line Search)
 
 - **Length:**  
 ```python
@@ -219,38 +220,88 @@ scaled_height = (height - min_height) / (max_height - min_height)
 
 ---
 
+### PC Classification (DBSCAN)
+
+Each cluster represents a locally coherent group of LiDAR points classified by class ID and proximity.  
+Metrics are computed per cluster polygon (aggregated from DBSCAN results).
+
+- **Cluster Area (Convex Hull):**  
+```python
+area = cluster_hull.area
+```
+- **Cluster Point Count:**  
+```python
+n_points = len(cluster_points)
+```
+- **Bounding Box Width/Lenght:**  
+```python
+width = maxx - minx
+length = maxy - miny
+```
+- **Mask:** binary raster (1 inside polygon, 0 outside)
+
+
+- **Max Height (Z):**
+```python
+mean_z = np.max(cluster_points.z)
+```
+- **Min Height (Z):**
+```python
+mean_z = np.min(cluster_points.z)
+```
+- **Mean Height (Z):**  
+```python
+mean_z = np.mean(cluster_points.z)
+```
+
+- **Height Range:**  
+```python
+range_z = np.max(cluster_points.z) - np.min(cluster_points.z)
+```
+
+---
+
 ## BAND TABLE
 
-| Source       | Band | Metric / Name                  | Unit / Notes                         |
-|-------------|------|--------------------------------|-------------------------------------|
-| RGB         | 1    | Sobel Magnitude                | edge strength                        |
-| RGB         | 2    | Sobel Direction                | degrees                              |
-| RGB         | 3    | Local Std / Texture            | intensity variance                   |
-| RGB         | 4    | Structure Tensor (eigenval1)  | anisotropy                           |
-| RGB         | 5    | Structure Tensor (eigenval2)  | anisotropy                           |
-| RGB         | 6    | Connected Component Area       | pixels                               |
-| RGB         | 7    | Connected Component Roundness  | 4π*area/perimeter²                    |
-| RGB         | 8    | Bounding Box Elongation        | width/height ratio                    |
-| LiDAR       | 1    | Max Height                     | meters                               |
-| LiDAR       | 2    | Mean Height                    | meters                               |
-| LiDAR       | 3    | Std Height                     | meters                               |
-| LiDAR       | 4    | P25                            | meters                               |
-| LiDAR       | 5    | P50                            | meters                               |
-| LiDAR       | 6    | P75                            | meters                               |
-| LiDAR       | 7    | P95                            | meters                               |
-| LiDAR       | 8    | Point Density                  | points/m²                             |
-| LiDAR       | 9    | Height CV (Std/Mean)           | unitless (relative height variability) |
-| Vector      | 1    | Polygon Area                   | m²                                   |
-| Vector      | 2    | Polygon Point Count            | count                                |
-| Vector      | 3    | Polygon Width                  | meters                               |
-| Vector      | 4    | Polygon Height                 | meters                               |
-| Vector      | 5    | Line Length                    | meters                               |
-| Vector      | 6    | Line Orientation               | degrees                              |
-| Vector      | 7    | Polygon Mask                   | binary                               |
-| Vector      | 8    | Line Mask                      | binary                               |
-| Vector      | 9    | Watershed Area                 | m²                                   |
-| Vector      | 10   | Watershed Scaled Height        | scaled 0–1                           |
-| Vector      | 11   | Watershed Mask                 | binary                               |
+| Source   | Band | Metric / Name                 | Unit / Notes       |
+|----------|------|-------------------------------|--------------------|
+| RGB      | 1    | Sobel Magnitude               | edge strength      |
+| RGB      | 2    | Sobel Direction               | degrees            |
+| RGB      | 3    | Local Std / Texture           | intensity variance |
+| RGB      | 4    | Structure Tensor (eigenval1)  | anisotropy         |
+| RGB      | 5    | Structure Tensor (eigenval2)  | anisotropy         |
+| RGB      | 6    | Connected Component Area      | pixels             |
+| RGB      | 7    | Connected Component Roundness | 4π·area/perimeter² |
+| RGB      | 8    | Bounding Box Elongation       | width/height ratio |
+| LiDAR    | 1    | Max Height                    | meters             |
+| LiDAR    | 2    | Mean Height                   | meters             |
+| LiDAR    | 3    | Std Height                    | meters             |
+| LiDAR    | 4    | P25                           | meters             |
+| LiDAR    | 5    | P50                           | meters             |
+| LiDAR    | 6    | P75                           | meters             |
+| LiDAR    | 7    | P95                           | meters             |
+| LiDAR    | 8    | Point Density                 | points/m²          |
+| LiDAR    | 9    | Height CV (Std/Mean)          | unitless           |
+| Vector   | 1    | Polygon Area                  | m²                 |
+| Vector   | 2    | Polygon Point Count           | count              |
+| Vector   | 3    | Polygon Width                 | meters             |
+| Vector   | 4    | Polygon Height                | meters             |
+| Vector   | 5    | Line Length                   | meters             |
+| Vector   | 6    | Line Orientation              | degrees            |
+| Vector   | 7    | Polygon Mask                  | binary             |
+| Vector   | 8    | Line Mask                     | binary             |
+| Vector   | 9    | Watershed Area                | m²                 |
+| Vector   | 10   | Watershed Scaled Height       | scaled 0–1         |
+| Vector   | 11   | Watershed Mask                | binary             |
+| Vector   | 12   | Cluster Area (Convex Hull)    | m²                 |
+| Vector   | 13   | Cluster Point Count           | count              |
+| Vector   | 14   | Polygon Length                | meters             |
+| Vector   | 15   | Polygon Width                 | meters             |
+| Vector   | 16   | Classified Mask               | scaled 0–1         |
+| Vector   | 17   | Mean Height (Z)               | meters             |
+| Vector   | 18   | Min Height (Z)                | meters             |
+| Vector   | 19   | Max Height (Z)                | meters             |
+| Vector   | 20   | Height Range (Z)              | meters             |
 
 ---
 
@@ -272,7 +323,7 @@ LiDAR offers **true 3D structure**, which RGB cannot. Standard metrics such as *
 - **Vertical heterogeneity** (trees vs vines)
 - **Structural maturity & complexity**  
 
-Height_cv in particular is strongly correlated with **vegetation roughness and multi-story canopy structure** — recommended by Schäfer et al. (2023) and Michez et al. (2024) for forestry and biodiversity mapping.
+Height_cv in particular is strongly correlated with **vegetation roughness and multi-story canopy structure** — recommended by Schäfer et al. (2023) and Michez et al. (2024) for forestry and biodiversity mapping as well as Bakx et al. (2019).
 
 ## Object-Based Geometry (Watershed, HDBSCAN, Lines)
 Precomputing **watershed polygons** and **HDBSCAN clusters** gives deep learning explicit **plant-instance prior knowledge**:
@@ -281,11 +332,20 @@ Precomputing **watershed polygons** and **HDBSCAN clusters** gives deep learning
 - Derived **line orientation, elongation, and spacing** excels for separating **hedgerows, vineyards, orchards**  
 - Saves GPU time by exploiting **morphological priors before DL**  
 
-This hybrid strategy appears in state-of-the-art work (Weinmann et al. 2024; Zortea et al. 2024) as the **preferred approach for LiDAR+RGB fusion segmentation**.
+The Fu et al. (2022) paper uses an improved DBSCAN on TLS (terrestrial) point clouds for individual tree segmentation, then computes per‐object height and structural metrics.
+This hybrid strategy of appears in state-of-the-art work (Weinmann et al. 2024; Zortea et al. 2024) as the **preferred approach for LiDAR+RGB fusion segmentation**.
+
+The Cetin & Yastikli (2025) paper uses DBSCAN (plus Mean‐Shift) on airborne LiDAR to detect urban trees, showing that DBSCAN works for vegetation/woody objects in large datasets.
+These demonstrate that clustering point cloud data before rasterizing object metrics is an accepted and effective approach.
+
+Kim et al. (2024) first clusters the LiDAR point cloud into object proposals (plants) using a clustering step, then uses these clusters as input for a deep‑learning segmentation network.
+
+Ruoppa et al. (2025) published a recent (2025) preprint about unsupervised DL segmentation of multispectral ALS point clouds.
+
 
 ---
 
-## Key References (Full in references.md)
+## Key References
 
 - Pastore et al. 2024 – Hyperspectral + textural crop mapping  
 - Schäfer et al. 2023 – LiDAR height variability & structure metrics  
