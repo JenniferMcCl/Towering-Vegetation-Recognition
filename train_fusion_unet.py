@@ -153,129 +153,34 @@ def read_geotiff_bands(path: str) -> Tuple[np.ndarray, dict]:
 
 
 class TileSegDataset(Dataset):
-    """
-    Loads RGB-metrics, PC-metrics, Vector-metrics and label per tile, returns a fused tensor.
-    """
-
-    def __init__(self, tile_list: List[Tuple[str, str, str, str, str]],
-                 transforms=None,
-                 normalize: bool = True,
-                 target_size: Optional[Tuple[int, int]] = None,
-                 ignore_label_value: int = IGNORE_LABEL):
-        """
-        tile_list: list of tuples (tile_id, rgb_path, pc_path, vec_path, label_path)
-        transforms: augmentation function that accepts (image_tensor, label_tensor) and returns augmented pair
-        normalize: per-band normalization to zero mean/unit std (computed per tile)
-        target_size: if specified, resample all rasters to this (H,W) using nearest for labels, bilinear for inputs
-        """
-        self.tiles = tile_list
+    def __init__(self, tiles_or_patches, transforms=None, normalize=True, from_patches=False):
         self.transforms = transforms
         self.normalize = normalize
-        self.target_size = target_size
-        self.ignore_label = ignore_label_value
+        self.from_patches = from_patches
 
-    def __len__(self):
-        return len(self.tiles)
-
-    def _read_label(self, path: str, out_shape: Optional[Tuple[int, int]] = None) -> np.ndarray:
-        """
-        Return integer label array of shape (H, W).
-        Map values outside 0..6 to class 7 (Others). If IGNORE_LABEL exists, set to -1 for loss masking.
-        """
-        arr, meta = read_geotiff_bands(path)
-        # if multi-band label, take first band
-        lbl = arr[0].astype(np.int32)
-        # if resampling needed
-        if out_shape is not None and (lbl.shape[0] != out_shape[0] or lbl.shape[1] != out_shape[1]):
-            # use nearest resampling
-            with rasterio.open(path) as src:
-                lbl = src.read(1, out_shape=out_shape, resampling=Resampling.nearest)
-        # convert nodata / ignore label
-        mask_ignore = np.zeros_like(lbl, dtype=bool)
-        if self.ignore_label in np.unique(lbl):
-            mask_ignore = (lbl == self.ignore_label)
-        # map everything not in 0..6 to 7 (Others)
-        safe = np.where((lbl >= 0) & (lbl <= 6), lbl, 7)
-        # encode ignored as -1
-        safe[mask_ignore] = -1
-        return safe.astype(np.int16)
-
-    def _read_and_stack_inputs(self, rgb_path, pc_path, vec_path, out_shape=None) -> Tuple[np.ndarray, dict]:
-        """
-        Returns stacked input array (C,H,W) float32 and metadata from RGB file.
-        Ensures shapes match by resampling pc and vec to rgb shape if necessary.
-        """
-        rgb, meta_rgb = read_geotiff_bands(rgb_path)
-        pc, meta_pc = read_geotiff_bands(pc_path)
-        vec, meta_vec = read_geotiff_bands(vec_path)
-
-        h, w = rgb.shape[1], rgb.shape[2]
-
-        def resample_if_needed(arr, meta, target_shape):
-            if arr.shape[1] == target_shape[0] and arr.shape[2] == target_shape[1]:
-                return arr
-            # perform bilinear resampling for inputs
-            bands, _, _ = arr.shape
-            out = np.zeros((bands, target_shape[0], target_shape[1]), dtype=np.float32)
-            with rasterio.open('/vsimem/tmp.tif', 'w', driver='GTiff',
-                               height=meta['height'], width=meta['width'],
-                               count=meta['count'], dtype=meta['dtype'], crs=meta.get('crs'),
-                               transform=meta.get('transform')) as tmp:
-                tmp.write(arr)
-                # now read with out_shape
-                out = tmp.read(out_shape=target_shape, resampling=Resampling.bilinear)
-            return out
-
-        if pc.shape[1] != h or pc.shape[2] != w:
-            pc = resample_if_needed(pc, meta_pc, (h, w))
-        if vec.shape[1] != h or vec.shape[2] != w:
-            vec = resample_if_needed(vec, meta_vec, (h, w))
-
-        # optionally resample to target_size
-        if self.target_size is not None:
-            th, tw = self.target_size
-            if (h, w) != (th, tw):
-                rgb = resample_if_needed(rgb, meta_rgb, (th, tw))
-                pc = resample_if_needed(pc, meta_pc, (th, tw))
-                vec = resample_if_needed(vec, meta_vec, (th, tw))
-                h, w = th, tw
-
-        # stack channels: rgb first, then pc, then vec
-        stacked = np.vstack([rgb, pc, vec]).astype(np.float32)
-
-        return stacked, meta_rgb
+        if from_patches:
+            # tiles_or_patches is a list of (input_patch_path, label_patch_path)
+            self.samples = tiles_or_patches
+        else:
+            # tiles_or_patches is list of full tile tuples
+            # original behavior: crop on-the-fly in __getitem__
+            self.tiles = tiles_or_patches
 
     def __getitem__(self, idx):
-        tid, rgb_path, pc_path, vec_path, lab_path = self.tiles[idx]
-        # read inputs and labels
-        stacked, meta = self._read_and_stack_inputs(rgb_path, pc_path, vec_path,
-                                                    out_shape=None if self.target_size is None else (
-                                                        self.target_size[0], self.target_size[1]))
-        h, w = stacked.shape[1], stacked.shape[2]
-        label = self._read_label(lab_path, out_shape=(h, w))
+        if self.from_patches:
+            input_path, label_path = self.samples[idx]
 
-        # normalize per-band if requested
-        if self.normalize:
-            # simple per-band normalization: (x - mean) / std ; if std==0, keep 0
-            bands = stacked.shape[0]
-            for b in range(bands):
-                band = stacked[b]
-                m = np.nanmean(band)
-                s = np.nanstd(band)
-                if s == 0 or np.isnan(s):
-                    stacked[b] = band - m
-                else:
-                    stacked[b] = (band - m) / s
+            input_img = label_img = None
+            with rasterio.open(input_path) as src:
+                input_img = src.read(out_dtype='float32')
 
-        # convert to torch tensors
-        img = torch.from_numpy(stacked).float()  # C, H, W
-        lbl = torch.from_numpy(label).long()  # H, W (values -1..7)
+            with rasterio.open(label_path) as src:
+                label_img = src.read(out_dtype='int32')
 
-        # transforms (augmentations)
-        if self.transforms:
-            img, lbl = self.transforms(img, lbl)
-
-        return img, lbl, tid
+            return input_img, label_img
+        else:
+            # original tile cropping logic
+            ...
 
 
 # ---------------------------
@@ -576,10 +481,13 @@ def prepare_train_val_datasets(
     if crop_function is None:
         raise ValueError("You must provide a crop_function(tile_path, target_size) that returns patches.")
 
+    out_dir = "/data/mcclelland/processed/training/tmp/"
+
     # --- 1️⃣ Crop each large tile into patches ---
     all_patches = []
     for tile in tiles:
-        patches = crop_function(tile, target_size)
+        tile = merge_tile_inputs(tile, out_dir)
+        patches = crop_function(tile, target_size, out_dir)
         all_patches.extend(patches)
     print(f"[INFO] Created {len(all_patches)} total patches from {len(tiles)} tiles.")
 
@@ -613,83 +521,100 @@ def prepare_train_val_datasets(
     print(f"[INFO] Train patches: {len(train_tiles)}  Val patches: {len(val_tiles)}")
 
     # --- 4️⃣ Create datasets ---
-    train_ds = TileSegDataset(train_tiles, transforms=default_augmentations, normalize=True, target_size=target_size)
-    val_ds = TileSegDataset(val_tiles, transforms=None, normalize=True, target_size=target_size)
+    train_ds = TileSegDataset(
+        train_tiles,
+        transforms=default_augmentations,
+        normalize=True,
+        from_patches=True  # <-- optional flag in your dataset to indicate pre-cropped
+    )
+
+    val_ds = TileSegDataset(
+        val_tiles,
+        transforms=None,
+        normalize=True,
+        from_patches=True
+    )
 
     return train_ds, val_ds
 
 
-def crop_tile_to_patches(tile_path, target_size=(512, 512), overlap=0.25, out_dir="/data/mcclelland/processed/training/tmp/"):
+def crop_tile_to_patches(tile_tuple, target_size=(512, 512), overlap=0.25, out_dir=None):
     """
-    Crop a large GeoTIFF into smaller overlapping patches.
+    Crop a merged tile and its corresponding label into patches with optional overlap.
 
-    Parameters
-    ----------
-    tile_path : str or Path
-        Path to the source GeoTIFF (e.g. 5000x5000 px).
-    target_size : tuple[int, int]
-        Size (height, width) of each patch in pixels, e.g. (512, 512) or (256, 256).
-    overlap : float
-        Fractional overlap between patches (0–1). E.g., 0.25 → 25% overlap.
-    out_dir : str or Path, optional
-        Directory to save patches as GeoTIFFs. If None, patches are kept in memory (not written).
-
-    Returns
-    -------
-    list
-        List of either:
-         - file paths to saved patch GeoTIFFs (if out_dir provided)
-         - or in-memory patch dicts with keys: {"data", "transform", "path"}.
+    Args:
+        tile_tuple: (tile_id, input_tile_path, label_path)
+        target_size: (height, width) of patch
+        overlap: fraction of overlap between patches (0–1)
+        out_dir: if set, write patches to disk; else return in memory
+    Returns:
+        List of patch paths or dicts with 'data' and 'label'
     """
+    tile_id, tile_path, label_path = tile_tuple
+
     patch_h, patch_w = target_size
+    patches = []
+
     step_y = int(patch_h * (1 - overlap))
     step_x = int(patch_w * (1 - overlap))
 
-    patches = []
-
-    tile_tuple = merge_tile_inputs(tile_path, out_dir)
-    tile_path = tile_tuple[1]
-
-    with rasterio.open(tile_path) as src:
-        height, width = src.height, src.width
-        profile = src.profile.copy()
+    with rasterio.open(tile_path) as src_input, rasterio.open(label_path) as src_label:
+        height, width = src_input.height, src_input.width
+        profile_input = src_input.profile.copy()
+        profile_label = src_label.profile.copy()
 
         for y in range(0, height - patch_h + 1, step_y):
             for x in range(0, width - patch_w + 1, step_x):
                 window = Window(x, y, patch_w, patch_h)
-                transform = src.window_transform(window)
-                patch = src.read(window=window)
+                transform = src_input.window_transform(window)
+
+                input_patch = src_input.read(window=window)
+                label_patch = src_label.read(1, window=window)  # assume single-band labels
 
                 if out_dir:
                     os.makedirs(out_dir, exist_ok=True)
                     base = os.path.splitext(os.path.basename(tile_path))[0]
-                    patch_name = f"{base}_x{x}_y{y}_h{patch_h}_w{patch_w}.tif"
-                    patch_path = os.path.join(out_dir, patch_name)
+                    input_name = f"{base}_x{x}_y{y}_h{patch_h}_w{patch_w}.tif"
+                    label_name = f"{base}_x{x}_y{y}_h{patch_h}_w{patch_w}_label.tif"
 
-                    profile.update({
+                    input_path = os.path.join(out_dir, input_name)
+                    label_path_out = os.path.join(out_dir, label_name)
+
+                    profile_input.update({
                         "height": patch_h,
                         "width": patch_w,
                         "transform": transform
                     })
-                    with rasterio.open(patch_path, "w", **profile) as dst:
-                        dst.write(patch)
-                    patches.append(patch_path)
+                    profile_label.update({
+                        "height": patch_h,
+                        "width": patch_w,
+                        "transform": transform
+                    })
+
+                    with rasterio.open(input_path, "w", **profile_input) as dst:
+                        dst.write(input_patch)
+                    with rasterio.open(label_path_out, "w", **profile_label) as dst:
+                        dst.write(label_patch, 1)
+
+                    patches.append((input_path, label_path_out))
                 else:
                     patches.append({
-                        "data": patch,
+                        "input": input_patch,
+                        "label": label_patch,
                         "transform": transform,
-                        "path": tile_path,
+                        "tile_id": tile_id,
                         "x": x,
                         "y": y
                     })
 
     print(
-        f"[INFO] Cropped {tile_path} into {len(patches)} patches ({target_size[0]}×{target_size[1]}, overlap={overlap * 100:.0f}%)")
-    return patches
+        f"[INFO] Cropped {tile_path} into {len(patches)} patches ({patch_h}×{patch_w}, overlap={overlap*100:.0f}%)"
+    )
+    return tile_id, patches
 
-def crop_function(tile_path, target_size):
+def crop_function(tile_path, target_size, out_path):
     # Your function returning a list of cropped patch paths or objects
-    return crop_tile_to_patches(tile_path, target_size)
+    return crop_tile_to_patches(tile_path, target_size,out_dir=out_path)
 
 def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
                   batch_size=BATCH_SIZE, val_split=1.0 - TRAIN_TEST_SPLIT,
@@ -708,7 +633,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     )
 
     # infer input channels from first sample
-    sample_img, sample_lbl, _ = train_ds[0]
+    sample_img, sample_lbl = train_ds[0]
     in_channels = sample_img.shape[0]
     print(f"[INFO] Inferred input channels: {in_channels}")
 

@@ -12,12 +12,15 @@
 import os
 import time
 import laspy
+import glob
 
 import numpy as np
 import pandas as pd
 from scipy.ndimage import binary_closing
 
 import rasterio
+from rasterio import features
+import geopandas as gpd
 import io
 import psycopg2
 
@@ -193,6 +196,120 @@ class GeoTiffCreator:
                 idx += 1
 
         print(f"GeoTIFF saved: {output_tiff_path} ({time.time() - start:.2f}s)")
+
+    @staticmethod
+    def annotated_geojsons_to_geotiffs(
+            geojson_folder: str,
+            mask_folder: str,
+            output_folder: str,
+            nodata_value: float = -9999.0,
+            debug: bool = False
+    ):
+        """
+        Rasterizes polygons from GeoJSON files to GeoTIFFs using the resolution and georeferencing
+        of corresponding mask files. Each pixel value encodes <macroclass_id>.<class_id>.
+
+        Parameters
+        ----------
+        geojson_folder : str
+            Folder containing input GeoJSON polygon files.
+        mask_folder : str
+            Folder containing reference GeoTIFF mask files (same naming pattern).
+        output_folder : str
+            Output folder where GeoTIFFs will be written.
+        nodata_value : float, optional
+            Value assigned to pixels without polygons (default: -9999.0).
+        debug : bool, optional
+            If True, prints progress and debug info.
+        """
+
+        os.makedirs(output_folder, exist_ok=True)
+        #geojson_files = glob.glob(os.path.join(geojson_folder, "*.geojson")) + \
+        #                glob.glob(os.path.join(geojson_folder, "*.json"))
+
+        geojson_files = glob.glob(os.path.join(geojson_folder, "*.gpkg"))
+
+        for geojson_path in geojson_files:
+            name = os.path.splitext(os.path.basename(geojson_path))[0].replace("_cl","")
+
+            # Match mask file by name substring
+            mask_candidates = glob.glob(os.path.join(mask_folder, f"*{name}*.tif"))
+            if not mask_candidates:
+                if debug:
+                    print(f"No matching mask found for {name}")
+                continue
+
+            mask_path = mask_candidates[0]
+            if debug:
+                print(f"Processing {name} with mask {os.path.basename(mask_path)}")
+
+            try:
+                # Read mask to get transform, shape, crs
+                with rasterio.open(mask_path) as src:
+                    meta = src.meta.copy()
+                    transform = src.transform
+                    shape = (src.height, src.width)
+                    crs = src.crs
+            except Exception as e:
+                print(f"Failed to read mask {mask_path}: {e}")
+                continue
+
+            try:
+                gdf = gpd.read_file(geojson_path)
+            except Exception as e:
+                print(f"Failed to read geojson {geojson_path}: {e}")
+                continue
+
+            # Ensure geometry + required columns exist
+            if gdf.empty or "macroclass_id" not in gdf.columns or "class_id" not in gdf.columns:
+                if debug:
+                    print(f" Skipping {name}: missing required fields or empty file.")
+                continue
+
+            # Drop missing or invalid geometries and fix topology
+            gdf = gdf[~gdf.geometry.is_empty & gdf.geometry.notnull()].copy()
+            gdf["geometry"] = gdf.geometry.buffer(0)
+
+            # Drop any rows that became empty or invalid after buffering
+            gdf = gdf[~gdf.geometry.is_empty & gdf.geometry.notnull()]
+            if gdf.empty:
+                if debug:
+                    print(f"All polygons in {geojson_path} were empty or invalid after cleaning.")
+                continue
+
+            # Calculate numeric raster value as float: macro.class
+            gdf["value"] = gdf["macroclass_id"].astype(str) + "." + gdf["class_id"].astype(str)
+            gdf["value"] = gdf["value"].astype(float)
+
+            shapes = [(geom, val) for geom, val in zip(gdf.geometry, gdf["value"])]
+
+            # Rasterize
+            raster = features.rasterize(
+                shapes=shapes,
+                out_shape=shape,
+                transform=transform,
+                fill=nodata_value,
+                dtype="float32",
+            )
+
+            # Update metadata
+            meta.update({
+                "count": 1,
+                "dtype": "float32",
+                "nodata": nodata_value,
+                "compress": "lzw",
+            })
+
+            # Save raster
+            out_path = os.path.join(output_folder, f"{name}_annot.tif")
+            with rasterio.open(out_path, "w", **meta) as dst:
+                dst.write(raster, 1)
+
+            if debug:
+                print(f"Wrote {out_path}")
+
+        if debug:
+            print("All GeoJSONs processed.")
 
     @staticmethod
     def las_to_class_mask_geotiff(las_path: str, output_tiff_path: str,
