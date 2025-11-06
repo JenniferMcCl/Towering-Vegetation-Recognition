@@ -265,6 +265,15 @@ class PointCloudOps:
 
         # Assign color once
         if output_type in ['laz', 'all']:
+            # Build lookup table (for all possible 0–255 class values)
+            lut = np.full((256, 3), (255, 255, 255), dtype=np.uint16)
+            for k, v in PointCloudOps.DEFAULT_CLASS_COLOR_MAP.items():
+                lut[k] = np.array(v, dtype=np.uint16)
+
+            # Apply in one step
+            colors = lut[las.classification]
+            colors = (colors * 256).astype(np.uint16)
+
             las.red, las.green, las.blue = colors[:, 0], colors[:, 1], colors[:, 2]
             las.write(output_path + ".laz")
             print(f"Colored LAS file written to {output_path}.laz")
@@ -381,6 +390,25 @@ class PointCloudOps:
             gdf.to_file(output_geojson_path, driver="GeoJSON")
 
         return gdf
+
+    @staticmethod
+    def assign_colors_from_classes(las, class_color_map=DEFAULT_CLASS_COLOR_MAP):
+        """Assign RGB values to LAS points based on class IDs."""
+        classes = las.classification
+        unique_classes = np.unique(classes)
+
+        # Prepare RGB array
+        colors = np.zeros((len(classes), 3), dtype=np.uint16)
+
+        # Assign colors for each class
+        for cls in unique_classes:
+            color = class_color_map.get(int(cls), (255, 255, 255))  # default: white
+            mask = classes == cls
+            colors[mask] = color
+
+        # LAS stores RGB as 16-bit (0–65535); scale 8-bit colors to 16-bit
+        colors = (colors.astype(np.float32) * 256).astype(np.uint16)
+        return colors
 
     @staticmethod
     def generate_centroid_circles(input_geojson_path, output_geojson_path, radius=2.0):
