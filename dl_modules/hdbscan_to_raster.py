@@ -8,6 +8,7 @@ import glob
 import json
 from math import atan2, degrees
 from typing import Optional, Tuple, List
+import matplotlib
 
 import geopandas as gpd
 from rasterio import features
@@ -206,112 +207,90 @@ def _process_watersheds(wat_file, bands, transform, shape, dilation_iters, nodat
     bands[10] = mask.astype(np.float32)
     return bands
 
-def _process_classified(class_file, bands, transform, shape_hw, nodata_value, debug=False, min_area=1.5):
+def _process_classified(poly_file, bands, transform, shape, nodata_value,
+                        debug=False, min_area=1.5, max_area=62500.0):
     """
-    Process classified GeoJSON polygons and fill raster bands with their metrics.
-    Adds:
-        - classified_area_m2
-        - classified_point_count
-        - classified_length_m
-        - classified_width_m
-        - mask_classified (index 15)
-    Args:
-        class_file: Path to classified GeoJSON (e.g. from PointCloudOps.classify_and_color).
-        bands: existing numpy stack (nbands, H, W).
-        transform: affine transform of the raster grid.
-        shape_hw: (height, width)
-        nodata_value: value to assign to missing pixels.
-        debug: whether to print info/logging.
-        min_area: polygons smaller than this (in map units²) will be ignored.
-    Returns:
-        Updated `bands` array.
+    Rasterize classified polygons from GeoJSON and fill the last 5 bands:
+        11: classified_area_m2
+        12: classified_point_count
+        13: classified_length_m
+        14: classified_width_m
+        15: mask_classified
+
+    Ensures:
+      - No initialization with 0 (uses nodata_value instead)
+      - Ignores polygons smaller than min_area
+      - When overlaps occur, larger polygon dominates
     """
-    height, width = shape_hw
 
-    try:
-        gdf = gpd.read_file(class_file)
-    except Exception as e:
-        if debug:
-            print(f"Could not read {class_file}: {e}")
-        return bands
-
-    if gdf.empty or gdf.geometry.isnull().all():
-        if debug:
-            print(f"No valid polygons in {class_file}")
-        return bands
-
-    # Ensure valid geometries
-    gdf = gdf[gdf.geometry.notnull()].copy()
-    gdf["geometry"] = gdf.geometry.buffer(0)
-
-    # --- Filter small polygons ---
-    gdf["area"] = gdf.geometry.area.astype(np.float32)
-    gdf = gdf[gdf["area"] >= min_area]
+    gdf = gpd.read_file(poly_file)
     if gdf.empty:
         if debug:
-            print(f"All polygons smaller than min_area={min_area} m² skipped.")
+            print(f"No polygons found in {poly_file}")
         return bands
+
+    # Filter by area
+    gdf["area"] = gdf.geometry.area
+    gdf = gdf[gdf["area"] >= min_area].reset_index(drop=True)
+    gdf = gdf[gdf["area"] < max_area].reset_index(drop=True)
+    if gdf.empty:
+        if debug:
+            print(f"All polygons smaller than {min_area} filtered out.")
+        return bands
+
+    # Sort by asscending area so larger polygons win
+    #gdf = gdf.sort_values(by="area", ascending=False).reset_index(drop=True)
+    gdf = gdf.sort_values(by="area", ascending=True).reset_index(drop=True)
 
     n = len(gdf)
     if debug:
-        print(f"Processing {n} classified polygons from {class_file}")
+        print(f"[VEC] Processing {n} polygons from {poly_file}")
 
-    # --- Compute metrics per polygon ---
-    point_counts = gdf.get("cluster_size", gdf.get("point_count", np.zeros(n))).astype(np.float32)
-    widths = np.zeros(n, dtype=np.float32)
-    heights = np.zeros(n, dtype=np.float32)
-    lengths = np.zeros(n, dtype=np.float32)
+    areas = gdf["area"].values.astype(np.float32)
+    point_counts = gdf.get("point_count", np.zeros(n, dtype=np.float32)).astype(np.float32)
+    class_ids = gdf.get("class_id", np.full(n, nodata_value, dtype=np.float32)).astype(np.float32)
+    z_min = gdf.get("z_min", np.full(n, nodata_value, dtype=np.float32)).astype(np.float32)
+    z_max = gdf.get("z_max", np.full(n, nodata_value, dtype=np.float32)).astype(np.float32)
+    z_mean = gdf.get("z_mean", np.full(n, nodata_value, dtype=np.float32)).astype(np.float32)
+    z_range = gdf.get("z_range", np.full(n, nodata_value, dtype=np.float32)).astype(np.float32)
 
+    # Compute oriented bounding box dimensions
+    widths = np.empty(n, dtype=np.float32)
+    heights = np.empty(n, dtype=np.float32)
+    lengths = np.empty(n, dtype=np.float32)
     for i, geom in enumerate(gdf.geometry):
-        if geom.is_empty:
-            continue
-        try:
-            minx, miny, maxx, maxy = geom.bounds
-            w, h = maxx - minx, maxy - miny
-            widths[i], heights[i], lengths[i] = w, h, max(w, h)
-        except Exception:
-            continue
+        w, h = polygon_oriented_dims(geom)
+        widths[i], heights[i], lengths[i] = w, h, max(w, h)
 
-    # --- Sort polygons by area descending ---
-    # Ensures large polygons overwrite smaller ones during rasterization
-    gdf = gdf.sort_values("area", ascending=False).reset_index(drop=True)
+    # Rasterize polygons — largest first, do not overwrite existing pixels
+    shapes = [(geom, i) for i, geom in enumerate(gdf.geometry)]
 
-    # --- Rasterize polygons by their (1-based) index ---
-    id_map = features.rasterize(
-        ((geom, i) for i, geom in enumerate(gdf.geometry)),
-        out_shape=(height, width),
+    id_map = rasterize(
+        shapes,
+        out_shape=shape,
         transform=transform,
-        fill=-1,
-        dtype=np.int32
+        fill=nodata_value,
+        dtype=np.float32,
+        merge_alg=rasterio.enums.MergeAlg.replace  # keep first written (largest)
     )
+    mask = (id_map != nodata_value).astype(np.float32)
 
-    valid = id_map > -1
-    if not np.any(valid):
-        if debug:
-            print("No valid classified polygons intersect raster extent.")
-        return bands
-
+    valid = id_map != nodata_value
     idxs = id_map[valid].astype(np.int64)
-    required_bands = 16  # up to mask_classified
-    if bands.shape[0] < required_bands:
-        pad = required_bands - bands.shape[0]
-        bands = np.concatenate(
-            [bands, np.full((pad, height, width), nodata_value, dtype=np.float32)],
-            axis=0
-        )
 
-    # --- Binary mask for polygon coverage ---
-    mask = (id_map > -1).astype(np.float32)
-
-    # --- Assign metrics to pixels based on largest-overlapping polygon ---
-    bands[11, valid] = gdf["area"].values[idxs]
+    # Assign metrics
+    bands[11, valid] = areas[idxs]
     bands[12, valid] = point_counts[idxs]
     bands[13, valid] = lengths[idxs]
     bands[14, valid] = widths[idxs]
     bands[15, :, :] = mask
+    bands[16, valid] = z_min[idxs]
+    bands[17, valid] = z_max[idxs]
+    bands[18, valid] = z_mean[idxs]
+    bands[19, valid] = z_range[idxs]
 
     if debug:
-        print(f"Added classified metrics and mask bands. Skipped polygons < {min_area} m².")
+        print(f"[VEC] Rasterized {np.sum(valid)} classified pixels from {poly_file}")
 
     return bands
 
@@ -344,7 +323,7 @@ def create_metrics(tile_id: str,
         transform, crs = src.transform, src.crs
         height, width = src.height, src.width
 
-    bands = np.full((16, height, width), nodata_value, dtype=np.float32)
+    bands = np.full((20, height, width), nodata_value, dtype=np.float32)
 
     # process each vector type
     if poly_file and os.path.exists(poly_file):
@@ -359,13 +338,15 @@ def create_metrics(tile_id: str,
     names = [
         "polygon_area_m2","polygon_point_count","polygon_length_m","polygon_width_bb_m",
         "line_length_m","line_orientation_deg","mask_polygon","mask_line",
-        "watershed_area_m2","watershed_height_scaled","mask_watershed", "classified_area_m2", "classified_point_count", "classified_length_m", "classified_width_m"]
+        "watershed_area_m2","watershed_height_scaled","mask_watershed", "cl_area_m2", "cl_point_count", "cl_length_m", "cl_width_m", "cl_mask",
+        "cl_z_min", "cl_z_max", "cl_z_mean", "cl_z_range"]
 
     write_bands = normalize_stack(bands)
 
     os.makedirs(output_folder, exist_ok=True)
 
     hist_folder = os.path.join(output_folder, "histograms")
+    matplotlib.use('Agg')
     save_histograms(write_bands, names, hist_folder, tile_id)
 
     safe_update_raster_bands(out_file, write_bands, names, transform, crs, dtype=np.float32, debug=debug, use_gpu_interp=False)
