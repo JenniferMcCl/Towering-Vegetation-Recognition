@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import rasterio
 from rasterio.enums import Resampling
 from rasterio.errors import RasterioIOError
+from rasterio.windows import Window
 
 from PIL import Image
 
@@ -33,11 +34,11 @@ from torchvision import transforms
 # CONFIG - set these paths
 # ---------------------------
 BASE_FOLDER = "/data/mcclelland/processed/dl_metrics/"
-RGB_FOLDER = f"{BASE_FOLDER}rgb/"
-PC_FOLDER = f"{BASE_FOLDER}pc/"
+RGB_FOLDER = f"{BASE_FOLDER}rgb_all_interp/"
+PC_FOLDER = f"{BASE_FOLDER}pc_all/"
 VECTOR_FOLDER = f"{BASE_FOLDER}vector/"
 
-LABEL_FOLDER = f"{BASE_FOLDER}labels/"
+LABEL_FOLDER = "/data/mcclelland/processed/training/raster/"
 OUTPUT_DIR = f"{BASE_FOLDER}models/unet/"
 
 
@@ -61,8 +62,7 @@ torch.manual_seed(SEED)
 # ---------------------------
 # utilities: find matching tiles
 # ---------------------------
-TILE_ID_REGEX = re.compile(r"(\d{1,6})")  # adjust if your tile ids are different (e.g. alphanumeric)
-
+TILE_ID_REGEX = re.compile(r"(\d{3}_\d{4})")
 
 def extract_tile_id(path: str) -> Optional[str]:
     """
@@ -92,6 +92,33 @@ def list_tiles_in_folder(folder: str) -> Dict[str, str]:
     if duplicates:
         print(f"[WARN] Duplicate tile ids in {folder}: {len(duplicates)} - keep last occurrence.")
     return d
+
+
+def merge_tile_inputs(tile_tuple, out_dir):
+    """
+    Merge aligned rasters (RGB, PC, vector metrics) into a single multiband GeoTIFF.
+    """
+    tile_id, rgb_path, pc_path, vec_path, label_path = tile_tuple
+    out_path = os.path.join(out_dir, f"{tile_id}_merged.tif")
+
+    with rasterio.open(rgb_path) as rgb, \
+            rasterio.open(pc_path) as pc, \
+            rasterio.open(vec_path) as vec:
+
+        meta = rgb.meta.copy()
+        meta.update({
+            "count": rgb.count + pc.count + vec.count,
+            "dtype": np.float32
+        })
+
+        with rasterio.open(out_path, "w", **meta) as dst:
+            offset = 0
+            for src in [rgb, pc, vec]:
+                for b in range(1, src.count + 1):
+                    dst.write(src.read(b), offset + b)
+                offset += src.count
+
+    return (tile_id, out_path, label_path)
 
 
 def match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder):
@@ -513,6 +540,157 @@ class Trainer:
 # ---------------------------
 # helper: build dataloaders and run
 # ---------------------------
+def prepare_train_val_datasets(
+    tiles,
+    train_test_split=0.8,
+    detect_scene_from_filename=False,
+    target_size=(512, 512),
+    default_augmentations=None,
+    crop_function=None,
+):
+    """
+    Splits tiles into train/validation datasets after cropping them
+    into smaller patches of `target_size`.
+
+    Parameters
+    ----------
+    tiles : list[str or Path]
+        Paths to large tile rasters.
+    train_test_split : float, optional
+        Fraction of patches to use for training.
+    detect_scene_from_filename : bool, optional
+        If True, group tiles by detected scene IDs (e.g., '540_5929') before splitting.
+    target_size : tuple[int, int], optional
+        Height and width of the target patches.
+    default_augmentations : callable, optional
+        Data augmentations for training set.
+    crop_function : callable
+        Function that takes a tile path and `target_size`, and returns a list of patch objects
+        (or their file paths). Required.
+
+    Returns
+    -------
+    train_ds : TileSegDataset
+    val_ds : TileSegDataset
+    """
+    if crop_function is None:
+        raise ValueError("You must provide a crop_function(tile_path, target_size) that returns patches.")
+
+    # --- 1️⃣ Crop each large tile into patches ---
+    all_patches = []
+    for tile in tiles:
+        patches = crop_function(tile, target_size)
+        all_patches.extend(patches)
+    print(f"[INFO] Created {len(all_patches)} total patches from {len(tiles)} tiles.")
+
+    # --- 2️⃣ Optional scene-based grouping ---
+    if detect_scene_from_filename:
+        pattern = re.compile(r"\d+_\d+")
+        tile_groups = defaultdict(list)
+        for patch in all_patches:
+            name = getattr(patch, "name", None) or str(patch)
+            match = pattern.search(name)
+            scene_id = match.group(0) if match else "unknown"
+            tile_groups[scene_id].append(patch)
+
+        scene_ids = list(tile_groups.keys())
+        random.shuffle(scene_ids)
+        n_train = int(len(scene_ids) * train_test_split)
+        train_ids = scene_ids[:n_train]
+        val_ids = scene_ids[n_train:]
+
+        train_tiles = [t for sid in train_ids for t in tile_groups[sid]]
+        val_tiles = [t for sid in val_ids for t in tile_groups[sid]]
+
+        print(f"[INFO] Split by {len(scene_ids)} scenes.")
+    else:
+        # --- 3️⃣ Random split across all patches ---
+        random.shuffle(all_patches)
+        n_train = int(len(all_patches) * train_test_split)
+        train_tiles = all_patches[:n_train]
+        val_tiles = all_patches[n_train:]
+
+    print(f"[INFO] Train patches: {len(train_tiles)}  Val patches: {len(val_tiles)}")
+
+    # --- 4️⃣ Create datasets ---
+    train_ds = TileSegDataset(train_tiles, transforms=default_augmentations, normalize=True, target_size=target_size)
+    val_ds = TileSegDataset(val_tiles, transforms=None, normalize=True, target_size=target_size)
+
+    return train_ds, val_ds
+
+
+def crop_tile_to_patches(tile_path, target_size=(512, 512), overlap=0.25, out_dir="/data/mcclelland/processed/training/tmp/"):
+    """
+    Crop a large GeoTIFF into smaller overlapping patches.
+
+    Parameters
+    ----------
+    tile_path : str or Path
+        Path to the source GeoTIFF (e.g. 5000x5000 px).
+    target_size : tuple[int, int]
+        Size (height, width) of each patch in pixels, e.g. (512, 512) or (256, 256).
+    overlap : float
+        Fractional overlap between patches (0–1). E.g., 0.25 → 25% overlap.
+    out_dir : str or Path, optional
+        Directory to save patches as GeoTIFFs. If None, patches are kept in memory (not written).
+
+    Returns
+    -------
+    list
+        List of either:
+         - file paths to saved patch GeoTIFFs (if out_dir provided)
+         - or in-memory patch dicts with keys: {"data", "transform", "path"}.
+    """
+    patch_h, patch_w = target_size
+    step_y = int(patch_h * (1 - overlap))
+    step_x = int(patch_w * (1 - overlap))
+
+    patches = []
+
+    tile_tuple = merge_tile_inputs(tile_path, out_dir)
+    tile_path = tile_tuple[1]
+
+    with rasterio.open(tile_path) as src:
+        height, width = src.height, src.width
+        profile = src.profile.copy()
+
+        for y in range(0, height - patch_h + 1, step_y):
+            for x in range(0, width - patch_w + 1, step_x):
+                window = Window(x, y, patch_w, patch_h)
+                transform = src.window_transform(window)
+                patch = src.read(window=window)
+
+                if out_dir:
+                    os.makedirs(out_dir, exist_ok=True)
+                    base = os.path.splitext(os.path.basename(tile_path))[0]
+                    patch_name = f"{base}_x{x}_y{y}_h{patch_h}_w{patch_w}.tif"
+                    patch_path = os.path.join(out_dir, patch_name)
+
+                    profile.update({
+                        "height": patch_h,
+                        "width": patch_w,
+                        "transform": transform
+                    })
+                    with rasterio.open(patch_path, "w", **profile) as dst:
+                        dst.write(patch)
+                    patches.append(patch_path)
+                else:
+                    patches.append({
+                        "data": patch,
+                        "transform": transform,
+                        "path": tile_path,
+                        "x": x,
+                        "y": y
+                    })
+
+    print(
+        f"[INFO] Cropped {tile_path} into {len(patches)} patches ({target_size[0]}×{target_size[1]}, overlap={overlap * 100:.0f}%)")
+    return patches
+
+def crop_function(tile_path, target_size):
+    # Your function returning a list of cropped patch paths or objects
+    return crop_tile_to_patches(tile_path, target_size)
+
 def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
                   batch_size=BATCH_SIZE, val_split=1.0 - TRAIN_TEST_SPLIT,
                   target_size=None):
@@ -520,16 +698,14 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
 
-    # shuffle and split by tiles
-    random.shuffle(tiles)
-    n_train = int(len(tiles) * TRAIN_TEST_SPLIT)
-    train_tiles = tiles[:n_train]
-    val_tiles = tiles[n_train:]
-
-    print(f"[INFO] Train tiles: {len(train_tiles)}  Val tiles: {len(val_tiles)}")
-
-    train_ds = TileSegDataset(train_tiles, transforms=default_augmentations, normalize=True, target_size=target_size)
-    val_ds = TileSegDataset(val_tiles, transforms=None, normalize=True, target_size=target_size)
+    train_ds, val_ds = prepare_train_val_datasets(
+        tiles,
+        train_test_split=TRAIN_TEST_SPLIT,
+        detect_scene_from_filename=False,  # group by "540_5929" IDs
+        target_size=(target_size, target_size),
+        default_augmentations=default_augmentations,
+        crop_function=crop_function
+    )
 
     # infer input channels from first sample
     sample_img, sample_lbl, _ = train_ds[0]
@@ -540,14 +716,14 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     val_loader = DataLoader(val_ds, batch_size=max(1, batch_size // 2), shuffle=False, num_workers=NUM_WORKERS,
                             pin_memory=True)
 
-    model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
+    #model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
 
-    #model = UNet(
-    #    in_channels=in_channels,
-    #    n_classes=NUM_CLASSES,
-    #    encoder_type="resnet34"  # ← transfer learning ON
-    #)
-    
+    model = UNet(
+        in_channels=in_channels,
+        n_classes=NUM_CLASSES,
+        encoder_type="resnet34"  # ← transfer learning ON
+    )
+
     cfg = TrainerConfig(batch_size=batch_size, num_epochs=NUM_EPOCHS, lr=LR, weight_decay=WEIGHT_DECAY,
                         num_workers=NUM_WORKERS, device=DEVICE)
     trainer = Trainer(model, train_loader, val_loader, cfg)
@@ -560,7 +736,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
 # ---------------------------
 if __name__ == "__main__":
     # optional: set target_size to crop/resize tiles to a common input size (e.g., 512x512)
-    TARGET_SIZE = None  # or (512,512)
+    TARGET_SIZE = 256  # or (512,512)
     results = build_and_run(RGB_FOLDER, PC_FOLDER, VECTOR_FOLDER, LABEL_FOLDER, batch_size=BATCH_SIZE,
                             target_size=TARGET_SIZE)
     print("Training complete. Final stats:", results)
