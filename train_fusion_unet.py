@@ -247,43 +247,55 @@ def default_augmentations(img: torch.Tensor, lbl: torch.Tensor):
 # UNet model (clean, standard)
 # ---------------------------
 class ConvBlock(nn.Module):
-    def __init__(self, in_ch, out_ch, mid_ch=None):
+    def __init__(self, in_ch, out_ch):
         super().__init__()
-        if not mid_ch:
-            mid_ch = out_ch
-        self.double_conv = nn.Sequential(
-            nn.Conv2d(in_ch, mid_ch, kernel_size=3, padding=1, bias=False),
-            nn.BatchNorm2d(mid_ch),
+        self.conv = nn.Sequential(
+            nn.Conv2d(in_ch, out_ch, 3, padding=1, bias=False),
+            nn.BatchNorm2d(out_ch),
             nn.ReLU(inplace=True),
-            nn.Conv2d(mid_ch, out_ch, kernel_size=3, padding=1, bias=False),
+            nn.Conv2d(out_ch, out_ch, 3, padding=1, bias=False),
             nn.BatchNorm2d(out_ch),
             nn.ReLU(inplace=True)
         )
 
     def forward(self, x):
-        return self.double_conv(x)
+        return self.conv(x)
 
+
+# -----------------------
+# UNet with optional ResNet34 encoder
+# -----------------------
 class UNet(nn.Module):
-    def __init__(self, in_channels: int, n_classes: int, base_filters: int = 32,
-                 dropout: float = 0.2, encoder_type: str = "custom"):
-
+    def __init__(self, in_channels: int, n_classes: int,
+                 base_filters: int = 32, dropout: float = 0.2,
+                 encoder_type: str = "custom"):
         super().__init__()
         self.encoder_type = encoder_type
+        self.dropout = nn.Dropout2d(dropout)
 
+        # -------------------------------------------------------
+        # 1. Encoder setup
+        # -------------------------------------------------------
         if encoder_type == "resnet34":
             backbone = resnet34(weights="IMAGENET1K_V1")
+            # Replace first conv to handle arbitrary input channels
             backbone.conv1 = nn.Conv2d(
                 in_channels, 64, kernel_size=7, stride=2, padding=3, bias=False
             )
+
             self.enc1 = nn.Sequential(backbone.conv1, backbone.bn1, backbone.relu)
             self.pool1 = backbone.maxpool
-            self.enc2 = backbone.layer1
-            self.enc3 = backbone.layer2
-            self.enc4 = backbone.layer3
-            self.center = backbone.layer4
-            base_filters = 64  # decoder adapts automatically downstream
+            self.enc2 = backbone.layer1  # Output: 64 channels
+            self.enc3 = backbone.layer2  # Output: 128 channels
+            self.enc4 = backbone.layer3  # Output: 256 channels
+            self.center = backbone.layer4  # Output: 512 channels
 
-        else:  # your original encoder
+            # Channel dimensions from encoder
+            enc_channels = [64, 64, 128, 256]  # e1–e4
+            center_channels = 512
+
+        else:
+            # Custom encoder path
             self.enc1 = ConvBlock(in_channels, base_filters)
             self.pool1 = nn.MaxPool2d(2)
             self.enc2 = ConvBlock(base_filters, base_filters * 2)
@@ -294,33 +306,55 @@ class UNet(nn.Module):
             self.pool4 = nn.MaxPool2d(2)
             self.center = ConvBlock(base_filters * 8, base_filters * 16)
 
-        # decoder stays unchanged
-        self.up4 = nn.ConvTranspose2d(base_filters * 16, base_filters * 8, 2, 2)
-        self.dec4 = ConvBlock(base_filters * 16, base_filters * 8)
+            enc_channels = [base_filters, base_filters * 2,
+                            base_filters * 4, base_filters * 8]
+            center_channels = base_filters * 16
 
-        self.up3 = nn.ConvTranspose2d(base_filters * 8, base_filters * 4, 2, 2)
-        self.dec3 = ConvBlock(base_filters * 8, base_filters * 4)
+        # -------------------------------------------------------
+        # 2. Decoder setup (mirrors encoder)
+        # -------------------------------------------------------
+        self.up4 = nn.ConvTranspose2d(center_channels, enc_channels[3], 2, 2)
+        self.dec4 = ConvBlock(center_channels, enc_channels[3])
 
-        self.up2 = nn.ConvTranspose2d(base_filters * 4, base_filters * 2, 2, 2)
-        self.dec2 = ConvBlock(base_filters * 4, base_filters * 2)
+        self.up3 = nn.ConvTranspose2d(enc_channels[3], enc_channels[2], 2, 2)
+        self.dec3 = ConvBlock(enc_channels[3], enc_channels[2])
 
-        self.up1 = nn.ConvTranspose2d(base_filters * 2, base_filters, 2, 2)
-        self.dec1 = ConvBlock(base_filters * 2, base_filters)
+        self.up2 = nn.ConvTranspose2d(enc_channels[2], enc_channels[1], 2, 2)
+        self.dec2 = ConvBlock(enc_channels[2], enc_channels[1])
 
-        self.out_conv = nn.Conv2d(base_filters, n_classes, kernel_size=1)
-        self.dropout = nn.Dropout2d(dropout)
+        self.up1 = nn.ConvTranspose2d(enc_channels[1], enc_channels[0], 2, 2)
+        self.dec1 = ConvBlock(enc_channels[1], enc_channels[0])
 
+        # Final output
+        self.out_conv = nn.Conv2d(enc_channels[0], n_classes, kernel_size=1)
+
+    # -------------------------------------------------------
+    # 3. Forward pass
+    # -------------------------------------------------------
     def forward(self, x):
-        e1 = self.enc1(x)
-        e2 = self.enc2(self.pool1(e1))
-        e3 = self.enc3(self.pool2(e2))
-        e4 = self.enc4(self.pool3(e3))
-        c = self.center(self.pool4(e4)) if self.encoder_type == "custom" else self.center(e4)
-        d4 = self.dec4(torch.cat([self.up4(c), e4], dim=1))
-        d3 = self.dec3(torch.cat([self.up3(d4), e3], dim=1))
-        d2 = self.dec2(torch.cat([self.up2(d3), e2], dim=1))
-        d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))
-        return self.out_conv(d1)
+        if self.encoder_type == "custom":
+            e1 = self.enc1(x)
+            e2 = self.enc2(self.pool1(e1))
+            e3 = self.enc3(self.pool2(e2))
+            e4 = self.enc4(self.pool3(e3))
+            c = self.center(self.pool4(e4))
+
+        elif self.encoder_type == "resnet34":
+            # ResNet forward structure
+            e1 = self.enc1(x)               # [B, 64, H/2, W/2]
+            e2 = self.enc2(self.pool1(e1))  # [B, 64, H/4, W/4]
+            e3 = self.enc3(e2)              # [B, 128, H/8, W/8]
+            e4 = self.enc4(e3)              # [B, 256, H/16, W/16]
+            c = self.center(e4)             # [B, 512, H/32, W/32]
+
+        # Decoder
+        d4 = self.dec4(torch.cat([self.up4(c), e4], dim=1))  # 512→256
+        d3 = self.dec3(torch.cat([self.up3(d4), e3], dim=1))  # 256→128
+        d2 = self.dec2(torch.cat([self.up2(d3), e2], dim=1))  # 128→64
+        d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))  # 64→64
+
+        out = self.out_conv(d1)
+        return out
 
 # ---------------------------
 # Loss and metrics
@@ -805,6 +839,17 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
 if __name__ == "__main__":
     # optional: set target_size to crop/resize tiles to a common input size (e.g., 512x512)
     TARGET_SIZE = 256  # or (512,512)
+
+    x = torch.randn(4, 3, 256, 256)
+
+    model_custom = UNet(in_channels=3, n_classes=6, encoder_type="custom")
+    y1 = model_custom(x)
+    print("Custom:", y1.shape)  # ✅ torch.Size([4, 6, 256, 256])
+
+    model_resnet = UNet(in_channels=3, n_classes=6, encoder_type="resnet34")
+    y2 = model_resnet(x)
+    print("ResNet:", y2.shape)  # ✅ torch.Size([4, 6, 256, 256])
+
     results = build_and_run(RGB_FOLDER, PC_FOLDER, VECTOR_FOLDER, LABEL_FOLDER, batch_size=BATCH_SIZE,
                             target_size=TARGET_SIZE)
     print("Training complete. Final stats:", results)
