@@ -6,6 +6,7 @@ Assumes tiles are named with a tile_id somewhere in the filename (e.g. tile_123_
 """
 
 import os
+import time
 import glob
 import re
 from typing import List, Tuple, Dict, Optional
@@ -46,7 +47,7 @@ OUTPUT_DIR = f"{BASE_FOLDER}models/unet/"
 SEED = 42
 TRAIN_TEST_SPLIT = 0.8   # fraction of tiles used for training
 BATCH_SIZE = 4
-NUM_WORKERS = 4
+NUM_WORKERS = 24
 NUM_EPOCHS = 60
 LR = 1e-3
 WEIGHT_DECAY = 1e-5
@@ -165,6 +166,9 @@ class TileSegDataset(Dataset):
             # tiles_or_patches is list of full tile tuples
             # original behavior: crop on-the-fly in __getitem__
             self.tiles = tiles_or_patches
+
+    def __len__(self):
+        return len(self.samples)
 
     def __getitem__(self, idx):
         if self.from_patches:
@@ -318,6 +322,10 @@ def masked_cross_entropy_loss(pred, target, ignore_index=-1):
     pred: (B, C, H, W)
     target: (B, H, W) with values -1..NUM_CLASSES-1
     """
+    # Replace no-data values
+    target = target.clone()
+    target[target == -32768] = ignore_index
+
     loss = F.cross_entropy(pred, target.long(), ignore_index=ignore_index)
     return loss
 
@@ -389,16 +397,21 @@ class Trainer:
         self.optim = torch.optim.Adam(self.model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
         self.sched = torch.optim.lr_scheduler.ReduceLROnPlateau(self.optim, patience=cfg.scheduler_patience,
                                                                 factor=cfg.scheduler_factor, verbose=True)
+        self.total_time = 0
         self.best_val_iou = -1.0
 
     def train_epoch(self):
         self.model.train()
         running_loss = 0.0
-        for imgs, lbls, _ in self.train_loader:
+        for imgs, lbls in self.train_loader:
             imgs = imgs.to(self.cfg.device)
             lbls = lbls.to(self.cfg.device)
             self.optim.zero_grad()
             logits = self.model(imgs)
+
+            if lbls.ndim == 4 and lbls.size(1) == 1:
+                lbls = lbls.squeeze(1)
+
             loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
             loss.backward()
             self.optim.step()
@@ -410,10 +423,14 @@ class Trainer:
         cm_total = torch.zeros((NUM_CLASSES, NUM_CLASSES), dtype=torch.long)
         running_loss = 0.0
         with torch.no_grad():
-            for imgs, lbls, _ in self.val_loader:
+            for imgs, lbls in self.val_loader:
                 imgs = imgs.to(self.cfg.device)
                 lbls = lbls.to(self.cfg.device)
                 logits = self.model(imgs)
+
+                if lbls.ndim == 4 and lbls.size(1) == 1:
+                    lbls = lbls.squeeze(1)
+
                 loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
                 running_loss += loss.item() * imgs.size(0)
                 preds = logits.argmax(dim=1).cpu()
@@ -425,6 +442,9 @@ class Trainer:
 
     def fit(self, num_epochs: int):
         for epoch in range(1, num_epochs + 1):
+
+            start = time.time()
+
             train_loss = self.train_epoch()
             val_loss, val_stats, cm = self.eval_epoch()
             self.sched.step(val_loss)
@@ -436,6 +456,14 @@ class Trainer:
                 self.best_val_iou = mean_iou
                 torch.save(self.model.state_dict(), self.cfg.model_save_path)
                 print(f"[INFO] Saved best model to {self.cfg.model_save_path} (mIoU={mean_iou:.4f})")
+
+            end = time.time()
+            minutes = (end - start) / 60
+            print(f"[INFO] Time taken for training: {minutes:.2f} minutes.")
+            self.total_time += minutes
+
+        print(f"[INFO] Total time taken for training: {self.total_time:.2f} minutes.")
+
         # final evaluation
         val_loss, val_stats, cm = self.eval_epoch()
         print("[FINAL EVAL]", val_stats)
@@ -487,7 +515,7 @@ def prepare_train_val_datasets(
     all_patches = []
     for tile in tiles:
         tile = merge_tile_inputs(tile, out_dir)
-        patches = crop_function(tile, target_size, out_dir)
+        tile_id, patches = crop_function(tile, target_size, out_dir)
         all_patches.extend(patches)
     print(f"[INFO] Created {len(all_patches)} total patches from {len(tiles)} tiles.")
 
@@ -538,7 +566,7 @@ def prepare_train_val_datasets(
     return train_ds, val_ds
 
 
-def crop_tile_to_patches(tile_tuple, target_size=(512, 512), overlap=0.25, out_dir=None):
+def crop_tile_to_patches(tile_tuple, target_size=(512, 512), out_dir=None, overlap=0.25):
     """
     Crop a merged tile and its corresponding label into patches with optional overlap.
 
@@ -571,6 +599,9 @@ def crop_tile_to_patches(tile_tuple, target_size=(512, 512), overlap=0.25, out_d
                 input_patch = src_input.read(window=window)
                 label_patch = src_label.read(1, window=window)  # assume single-band labels
 
+                # Truncate decimal parts (e.g., 1.1 → 1)
+                label_patch = np.trunc(label_patch).astype(np.int32)
+
                 if out_dir:
                     os.makedirs(out_dir, exist_ok=True)
                     base = os.path.splitext(os.path.basename(tile_path))[0]
@@ -588,7 +619,8 @@ def crop_tile_to_patches(tile_tuple, target_size=(512, 512), overlap=0.25, out_d
                     profile_label.update({
                         "height": patch_h,
                         "width": patch_w,
-                        "transform": transform
+                        "transform": transform,
+                        "dtype": rasterio.int32
                     })
 
                     with rasterio.open(input_path, "w", **profile_input) as dst:
@@ -612,13 +644,8 @@ def crop_tile_to_patches(tile_tuple, target_size=(512, 512), overlap=0.25, out_d
     )
     return tile_id, patches
 
-def crop_function(tile_path, target_size, out_path):
-    # Your function returning a list of cropped patch paths or objects
-    return crop_tile_to_patches(tile_path, target_size,out_dir=out_path)
-
 def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
-                  batch_size=BATCH_SIZE, val_split=1.0 - TRAIN_TEST_SPLIT,
-                  target_size=None):
+                  batch_size=BATCH_SIZE, target_size=None):
     tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
@@ -629,7 +656,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
         detect_scene_from_filename=False,  # group by "540_5929" IDs
         target_size=(target_size, target_size),
         default_augmentations=default_augmentations,
-        crop_function=crop_function
+        crop_function=crop_tile_to_patches
     )
 
     # infer input channels from first sample
@@ -654,7 +681,6 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     trainer = Trainer(model, train_loader, val_loader, cfg)
     stats = trainer.fit(cfg.num_epochs)
     return stats
-
 
 # ---------------------------
 # ENTRYPOINT
