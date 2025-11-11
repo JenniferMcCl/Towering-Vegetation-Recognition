@@ -102,6 +102,9 @@ def merge_tile_inputs(tile_tuple, out_dir):
     tile_id, rgb_path, pc_path, vec_path, label_path = tile_tuple
     out_path = os.path.join(out_dir, f"{tile_id}_merged.tif")
 
+    if os.path.exists(out_path):
+        return (tile_id, out_path, label_path)
+
     with rasterio.open(rgb_path) as rgb, \
             rasterio.open(pc_path) as pc, \
             rasterio.open(vec_path) as vec:
@@ -515,6 +518,12 @@ def prepare_train_val_datasets(
     all_patches = []
     for tile in tiles:
         tile = merge_tile_inputs(tile, out_dir)
+        tile_id, out_path, label_path = tile
+        with rasterio.open(out_path) as src_input, rasterio.open(label_path) as src_label:
+            metrics = src_input.read(1)
+            labels = src_label.read(1)
+            print("Reading content")
+
         tile_id, patches = crop_function(tile, target_size, out_dir)
         all_patches.extend(patches)
     print(f"[INFO] Created {len(all_patches)} total patches from {len(tiles)} tiles.")
@@ -611,33 +620,29 @@ def crop_tile_to_patches(tile_tuple, target_size=(512, 512), out_dir=None, overl
                     input_path = os.path.join(out_dir, input_name)
                     label_path_out = os.path.join(out_dir, label_name)
 
-                    profile_input.update({
-                        "height": patch_h,
-                        "width": patch_w,
-                        "transform": transform
-                    })
-                    profile_label.update({
-                        "height": patch_h,
-                        "width": patch_w,
-                        "transform": transform,
-                        "dtype": rasterio.int32
-                    })
+                    if not (os.path.exists(input_path) and os.path.exists(label_path_out)):
 
-                    with rasterio.open(input_path, "w", **profile_input) as dst:
-                        dst.write(input_patch)
-                    with rasterio.open(label_path_out, "w", **profile_label) as dst:
-                        dst.write(label_patch, 1)
+                        profile_input.update({
+                            "height": patch_h,
+                            "width": patch_w,
+                            "transform": transform
+                        })
+                        profile_label.update({
+                            "height": patch_h,
+                            "width": patch_w,
+                            "transform": transform,
+                            "dtype": rasterio.int32
+                        })
+
+                        with rasterio.open(input_path, "w", **profile_input) as dst:
+                            dst.write(input_patch)
+                        with rasterio.open(label_path_out, "w", **profile_label) as dst:
+                            dst.write(label_patch, 1)
 
                     patches.append((input_path, label_path_out))
                 else:
-                    patches.append({
-                        "input": input_patch,
-                        "label": label_patch,
-                        "transform": transform,
-                        "tile_id": tile_id,
-                        "x": x,
-                        "y": y
-                    })
+                    print("[INFO] Directory for patches not given.")
+                    return tile_id, patches
 
     print(
         f"[INFO] Cropped {tile_path} into {len(patches)} patches ({patch_h}×{patch_w}, overlap={overlap*100:.0f}%)"
