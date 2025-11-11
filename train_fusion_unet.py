@@ -52,7 +52,7 @@ NUM_EPOCHS = 60
 LR = 1e-3
 WEIGHT_DECAY = 1e-5
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-NUM_CLASSES = 8  # 0..6 vegetation classes + 7 -> Others/other/ignore
+NUM_CLASSES = 6  # 1..6 vegetation classes + 7 -> Others/other/ignore
 IGNORE_LABEL = 255  # if your labels use 255 for ignore, it's handled below
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -415,6 +415,10 @@ class Trainer:
             if lbls.ndim == 4 and lbls.size(1) == 1:
                 lbls = lbls.squeeze(1)
 
+            # Convert label IDs (1–6) → 0–5 for network compatibility
+            lbls = lbls - 1
+            lbls[lbls == -32769] = -32768
+
             loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
             loss.backward()
             self.optim.step()
@@ -433,6 +437,10 @@ class Trainer:
 
                 if lbls.ndim == 4 and lbls.size(1) == 1:
                     lbls = lbls.squeeze(1)
+
+                # Convert label IDs (1–6) → 0–5 for network compatibility
+                lbls = lbls - 1
+                lbls[lbls == -32769] = -32768
 
                 loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
                 running_loss += loss.item() * imgs.size(0)
