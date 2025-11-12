@@ -100,21 +100,22 @@ class TreeDetector:
         # --- Apply mask to CHM raster ---
         dem_masked_final = np.where(mask_r, dem_masked, self.rgb_nan)
 
-        with rasterio.open(
-                chm_veg_raster,
-                'w',
-                driver='GTiff',
-                height=dem_masked_final.shape[0],
-                width=dem_masked_final.shape[1],
-                count=1,
-                dtype=dem_masked_final.dtype,
-                transform=transform,
-                crs='EPSG:25832',
-                nodata=self.rgb_nan
-        ) as dst:
-            dst.write(dem_masked_final, 1)
+        if not os.path.exists(chm_veg_raster):
+            with rasterio.open(
+                    chm_veg_raster,
+                    'w',
+                    driver='GTiff',
+                    height=dem_masked_final.shape[0],
+                    width=dem_masked_final.shape[1],
+                    count=1,
+                    dtype=dem_masked_final.dtype,
+                    transform=transform,
+                    crs='EPSG:25832',
+                    nodata=self.rgb_nan
+            ) as dst:
+                dst.write(dem_masked_final, 1)
 
-        print(f"Saved masked DEM with vegetation to {chm_veg_raster}")
+            print(f"Saved masked DEM with vegetation to {chm_veg_raster}")
 
     def load_chm(self, chm_path, nodata_value=None):
         with rasterio.open(chm_path) as src:
