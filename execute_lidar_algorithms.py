@@ -15,12 +15,6 @@ from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.plant_cluster_detector import PlantClusterDetector
 from ld_modules.tree_detector import TreeDetector
 import os
-import glob
-from ld_modules.point_cloud_ops import PointCloudOps
-from joblib import Parallel, delayed
-
-import rasterio
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -90,46 +84,18 @@ def main():
         mask_veg = False,
         rgb_nan = -32768)
 
+    base_folder = "/data/mcclelland/processed/db_data/"
+    input_laz_folder = os.path.join(base_folder, "data/norm/")
+    output_folder = "/data/mcclelland/processed/dl_metrics/classified_polys/"
+    PlantClusterDetector.cluster_all_by_class(input_laz_folder, output_folder, parallel=True)
+
     print("Success!")
 
-def cluster_by_class(parallel=True):
-    BASE_FOLDER = "/data/mcclelland/processed/db_data/"
-    INPUT_LAZ_FOLDER = os.path.join(BASE_FOLDER, "data/norm/")
-    OUTPUT_FOLDER = "/data/mcclelland/processed/dl_metrics/classified_polys/"
-    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
-
-    laz_files = sorted(
-        glob.glob(os.path.join(INPUT_LAZ_FOLDER, "*.laz")) +
-        glob.glob(os.path.join(INPUT_LAZ_FOLDER, "*.las"))
-    )
-
-    if not laz_files:
-        print("No LAZ/LAS files found.")
-        return
-
-    def process_file(las_path):
-        base_name = os.path.splitext(os.path.basename(las_path))[0].replace("_norm", "")
-        output_path = os.path.join(OUTPUT_FOLDER, base_name)
-        try:
-            PointCloudOps.classify_and_color(las_path, "geojson", output_path)
-            print(f"[OK] {base_name}")
-        except Exception as e:
-            print(f"[ERROR] {base_name}: {e}")
-
-    if parallel:
-        n_jobs = 28
-        print(f"Running in parallel mode with {n_jobs} workers.")
-        Parallel(n_jobs=n_jobs, backend="loky")(
-            delayed(process_file)(p) for p in laz_files
-        )
-    else:
-        print("Running in sequential mode.")
-        for las_path in laz_files:
-            process_file(las_path)
-
 if __name__ == "__main__":
-    #main()
-    cluster_by_class(parallel=True)
+    main()
+
+
+
 
 
 
