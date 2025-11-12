@@ -230,7 +230,11 @@ class GeoTiffCreator:
         geojson_files = glob.glob(os.path.join(geojson_folder, "*.gpkg"))
 
         for geojson_path in geojson_files:
-            name = os.path.splitext(os.path.basename(geojson_path))[0].replace("_cl","")
+            name = os.path.splitext(os.path.basename(geojson_path))[0].replace("_cl", "")
+            out_path = os.path.join(output_folder, f"{name}_annot.tif")
+
+            if os.path.exists(out_path):
+                continue
 
             # Match mask file by name substring
             mask_candidates = glob.glob(os.path.join(mask_folder, f"*{name}*.tif"))
