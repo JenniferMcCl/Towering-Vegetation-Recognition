@@ -10,6 +10,7 @@ from joblib import Parallel, delayed
 from dl_modules.rgb_metrics import process_rgb_raster
 from dl_modules.pc_metrics import process_point_cloud
 from dl_modules.hdbscan_to_raster import rasterize_vector_metrics
+from ld_modules.geotiff_creator import GeoTiffCreator
 
 DEFAULT_RGB_OPTIONS = {
     'sobel': True,
@@ -42,6 +43,9 @@ path_to_lines = f"{BASE_FOLDER}data/hdbscan_lines/"
 path_to_watershed = f"{BASE_FOLDER}data/watershed/"
 path_to_classified = f"{BASE_METRICS_FOLDER}classified_polys/"
 
+path_to_annot_in = "/data/mcclelland/processed/training/vector/"
+path_to_annot_out = "/data/mcclelland/processed/training/raster"
+
 
 def _process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_options, pc_metrics, use_gpu_interp):
     basename = os.path.splitext(os.path.basename(laz_path))[0]
@@ -53,6 +57,7 @@ def _process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_opti
         print(f"[main] Error processing RGB for {basename}: {e}")
     try:
         process_point_cloud(laz_path, out_pc, metrics=pc_metrics, downscale=True, down_scale_factor=0.2, debug=True)
+        x = True
     except Exception as e:
         print(f"[main] Error processing PC for {basename}: {e}")
     print(f"[main] Finished {basename}")
@@ -60,6 +65,7 @@ def _process_pair(geotiff_path, laz_path, out_rgb, out_pc, mask_folder, rgb_opti
 def create_ras_metrics_from_base_data(n_jobs=4, use_gpu_interp=True):
     os.makedirs(OUTPUT_RGB_METRICS_FOLDER, exist_ok=True)
     os.makedirs(OUTPUT_PC_METRICS_FOLDER, exist_ok=True)
+
     # find files
     rasters = sorted(glob.glob(os.path.join(INPUT_RGB_FOLDER, "*.tiff")))
     lazs = sorted(glob.glob(os.path.join(INPUT_LAZ_FOLDER, "*.laz")) + glob.glob(os.path.join(INPUT_LAZ_FOLDER, "*.las")))
@@ -98,5 +104,9 @@ def create_vec_metrics(n_jobs=4):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    create_ras_metrics_from_base_data(n_jobs=16, use_gpu_interp=True)
-    create_vec_metrics(n_jobs=16)
+    #create_ras_metrics_from_base_data(n_jobs=16, use_gpu_interp=True)
+    #create_vec_metrics(n_jobs=-1)
+
+    GeoTiffCreator.annotated_geojsons_to_geotiffs(path_to_annot_in, MASK_FOLDER, path_to_annot_out, -32768, True)
+
+
