@@ -15,6 +15,7 @@ import math
 import numpy as np
 from collections import defaultdict
 from dataclasses import dataclass
+import json
 
 import rasterio
 from rasterio.enums import Resampling
@@ -307,7 +308,7 @@ class UNet(nn.Module):
             self.dec1 = ConvBlock(128, 64)  # up1(64→64) + e1(64) = 128 in
 
             # --- Final output ---
-            self.out_conv = nn.Conv2d(64, n_classes, kernel_size=1)
+            self.out_conv = nn.Conv2d(enc_channels[0], n_classes, kernel_size=1)
 
         else:
             # Custom encoder path
@@ -350,6 +351,13 @@ class UNet(nn.Module):
             e3 = self.enc3(self.pool2(e2))
             e4 = self.enc4(self.pool3(e3))
             c = self.center(self.pool4(e4))
+            # Decoder
+            d4 = self.dec4(torch.cat([self.up4(c), e4], dim=1))  # 512→256
+            d3 = self.dec3(torch.cat([self.up3(d4), e3], dim=1))  # 256→128
+            d2 = self.dec2(torch.cat([self.up2(d3), e2], dim=1))  # 128→64
+            d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))  # 64→64
+
+            out = self.out_conv(d1)
 
         elif self.encoder_type == "resnet34":
             # ResNet forward structure
@@ -359,13 +367,13 @@ class UNet(nn.Module):
             e4 = self.enc4(e3)
             c = self.center(e4)
 
-        # Decoder
-        d4 = self.dec4(torch.cat([self.up4(c), e4], dim=1))  # 512→256
-        d3 = self.dec3(torch.cat([self.up3(d4), e3], dim=1))  # 256→128
-        d2 = self.dec2(torch.cat([self.up2(d3), e2], dim=1))  # 128→64
-        d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))  # 64→64
+            d4 = self.dec4(torch.cat([self.up4(c), e4], dim=1))  # 512→256
+            d3 = self.dec3(torch.cat([self.up3(d4), e3], dim=1))  # 256→128
+            d2 = self.dec2(torch.cat([self.up2(d3), e2], dim=1))  # 128→64
+            d1 = self.dec1(torch.cat([self.up1(d2), e1], dim=1))  # 64→64
 
-        out = self.out_conv(d1)
+            out = self.out_conv(d1)
+
         return out
 
 # ---------------------------
@@ -449,26 +457,40 @@ class Trainer:
         self.val_loader = val_loader
         self.cfg = cfg
         self.optim = torch.optim.Adam(self.model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
-        self.sched = torch.optim.lr_scheduler.ReduceLROnPlateau(self.optim, patience=cfg.scheduler_patience,
-                                                                factor=cfg.scheduler_factor)
-        self.total_time = 0
+        self.sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            self.optim, patience=cfg.scheduler_patience, factor=cfg.scheduler_factor
+        )
         self.best_val_iou = -1.0
+        self.start_epoch = 1
+        self.total_time = 0
 
+        # metric tracking
+        self.train_losses, self.val_losses, self.val_ious, self.epochs = [], [], [], []
+
+        # try to resume if checkpoint exists
+        if os.path.exists(cfg.model_save_path):
+            self._load_checkpoint(cfg.model_save_path)
+
+    # ---------------------------
+    # TRAINING AND EVALUATION
+    # ---------------------------
     def train_epoch(self):
         self.model.train()
         running_loss = 0.0
         for imgs, lbls in self.train_loader:
-            imgs = imgs.to(self.cfg.device)
-            lbls = lbls.to(self.cfg.device)
+            imgs, lbls = imgs.to(self.cfg.device), lbls.to(self.cfg.device)
             self.optim.zero_grad()
             logits = self.model(imgs)
 
             if lbls.ndim == 4 and lbls.size(1) == 1:
                 lbls = lbls.squeeze(1)
 
-            # Convert label IDs (1–6) → 0–5 for network compatibility
             lbls = lbls - 1
             lbls[lbls == -32769] = NO_DATA_VALUE
+
+            if lbls.shape[1:] != logits.shape[2:]:
+                # crop labels to match logits
+                lbls = lbls[:, :logits.shape[2], :logits.shape[3]]
 
             loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
             loss.backward()
@@ -482,14 +504,12 @@ class Trainer:
         running_loss = 0.0
         with torch.no_grad():
             for imgs, lbls in self.val_loader:
-                imgs = imgs.to(self.cfg.device)
-                lbls = lbls.to(self.cfg.device)
+                imgs, lbls = imgs.to(self.cfg.device), lbls.to(self.cfg.device)
                 logits = self.model(imgs)
 
                 if lbls.ndim == 4 and lbls.size(1) == 1:
                     lbls = lbls.squeeze(1)
 
-                # Convert label IDs (1–6) → 0–5 for network compatibility
                 lbls = lbls - 1
                 lbls[lbls == -32769] = NO_DATA_VALUE
 
@@ -498,39 +518,81 @@ class Trainer:
                 preds = logits.argmax(dim=1).cpu()
                 cm = compute_confusion_matrix(preds, lbls.cpu(), NUM_CLASSES, ignore_index=-1)
                 cm_total += cm
+
         stats = per_class_iou_f1(cm_total)
         val_loss = running_loss / len(self.val_loader.dataset)
         return val_loss, stats, cm_total
 
+    # ---------------------------
+    # MAIN TRAINING LOOP
+    # ---------------------------
     def fit(self, num_epochs: int):
-        for epoch in range(1, num_epochs + 1):
-
+        for epoch in range(self.start_epoch, num_epochs + 1):
             start = time.time()
 
             train_loss = self.train_epoch()
             val_loss, val_stats, cm = self.eval_epoch()
+            mean_iou = val_stats["mean_iou"]
+
             self.sched.step(val_loss)
-            mean_iou = val_stats['mean_iou']
-            print(
-                f"[E{epoch}] TrainLoss: {train_loss:.4f} ValLoss: {val_loss:.4f} mIoU: {mean_iou:.4f} mF1: {val_stats['mean_f1']:.4f}")
-            # save best
+
+            # track metrics
+            self.epochs.append(epoch)
+            self.train_losses.append(train_loss)
+            self.val_losses.append(val_loss)
+            self.val_ious.append(mean_iou)
+
+            print(f"[E{epoch:03d}] TrainLoss: {train_loss:.4f} ValLoss: {val_loss:.4f} mIoU: {mean_iou:.4f} mF1: {val_stats['mean_f1']:.4f}")
+
+            # save checkpoint if best IoU improved
             if mean_iou > self.best_val_iou:
                 self.best_val_iou = mean_iou
-                torch.save(self.model.state_dict(), self.cfg.model_save_path)
+                self._save_checkpoint(epoch, train_loss, val_loss)
                 print(f"[INFO] Saved best model to {self.cfg.model_save_path} (mIoU={mean_iou:.4f})")
 
-            end = time.time()
-            minutes = (end - start) / 60
-            print(f"[INFO] Time taken for training: {minutes:.2f} minutes.")
-            self.total_time += minutes
+            self.total_time += (time.time() - start) / 60
 
-        print(f"[INFO] Total time taken for training: {self.total_time:.2f} minutes.")
+        print(f"[INFO] Total training time: {self.total_time:.2f} minutes")
+
+        # save metrics at the end
+        metrics = {
+            "epochs": self.epochs,
+            "train_losses": self.train_losses,
+            "val_losses": self.val_losses,
+            "val_ious": self.val_ious,
+        }
+        with open(os.path.join(OUTPUT_DIR, "metrics.json"), "w") as f:
+            json.dump(metrics, f, indent=2)
 
         # final evaluation
-        val_loss, val_stats, cm = self.eval_epoch()
+        val_loss, val_stats, _ = self.eval_epoch()
         print("[FINAL EVAL]", val_stats)
         return val_stats
 
+    # ---------------------------
+    # CHECKPOINT MANAGEMENT
+    # ---------------------------
+    def _save_checkpoint(self, epoch, train_loss, val_loss):
+        checkpoint = {
+            "epoch": epoch,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optim.state_dict(),
+            "scheduler_state_dict": self.sched.state_dict() if self.sched else None,
+            "best_val_iou": self.best_val_iou,
+            "train_loss": train_loss,
+            "val_loss": val_loss,
+        }
+        torch.save(checkpoint, self.cfg.model_save_path)
+
+    def _load_checkpoint(self, path):
+        checkpoint = torch.load(path, map_location=self.cfg.device)
+        self.model.load_state_dict(checkpoint["model_state_dict"])
+        self.optim.load_state_dict(checkpoint["optimizer_state_dict"])
+        if checkpoint["scheduler_state_dict"]:
+            self.sched.load_state_dict(checkpoint["scheduler_state_dict"])
+        self.start_epoch = checkpoint["epoch"] + 1
+        self.best_val_iou = checkpoint.get("best_val_iou", -1.0)
+        print(f"[INFO] Resuming from checkpoint (epoch {checkpoint['epoch']}, mIoU={self.best_val_iou:.4f})")
 
 # ---------------------------
 # helper: build dataloaders and run
@@ -794,21 +856,45 @@ def prepare_train_val_datasets(
 
     return train_ds, val_ds
 
-
 def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
                   batch_size=BATCH_SIZE, target_size=None):
     tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
 
-    train_ds, val_ds = prepare_train_val_datasets(
-        tiles,
-        train_test_split=TRAIN_TEST_SPLIT,
-        detect_scene_from_filename=False,  # group by "540_5929" IDs
-        target_size=(target_size, target_size),
-        default_augmentations=default_augmentations,
-        crop_function=crop_tile_to_patches
-    )
+    train_path = os.path.join(OUTPUT_DIR, "train_patches_4.json")
+    val_path = os.path.join(OUTPUT_DIR, "val_patches_4.json")
+    #train_path = ""
+    #val_path = ""
+
+    if os.path.exists(train_path) and os.path.exists(val_path):
+        with open(train_path) as f:
+            train_patches = json.load(f)
+
+        with open(val_path) as f:
+            val_patches = json.load(f)
+
+        train_ds = TileSegDataset(train_patches, from_patches=True)
+        val_ds = TileSegDataset(val_patches, from_patches=True)
+    else:
+        train_ds, val_ds = prepare_train_val_datasets(
+            tiles,
+            train_test_split=TRAIN_TEST_SPLIT,
+            detect_scene_from_filename=False,  # group by "540_5929" IDs
+            target_size=(target_size, target_size),
+            default_augmentations=default_augmentations,
+            crop_function=crop_tile_to_patches
+        )
+
+        train_patches = train_ds.samples
+        val_patches = val_ds.samples
+
+        if train_path and val_path:
+            with open(train_path, "w") as f:
+                json.dump(train_patches, f, indent=2)
+
+            with open(val_path, "w") as f:
+                json.dump(val_patches, f, indent=2)
 
     # infer input channels from first sample
     sample_img, sample_lbl = train_ds[0]
@@ -819,7 +905,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     val_loader = DataLoader(val_ds, batch_size=max(1, batch_size // 2), shuffle=False, num_workers=NUM_WORKERS,
                             pin_memory=True)
 
-    #model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
+    model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
 
     #state_dict = torch.load("/data/mcclelland/processed/dl_metrics/models/unet/best_model_1.pth", map_location="cpu")
     #state_dict.pop("out_conv.weight", None)
@@ -835,14 +921,16 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
         encoder_type="resnet34"  # ← transfer learning ON
     )
 
+    model_save_path = os.path.join(OUTPUT_DIR, "best_model_4.pth")
     cfg = TrainerConfig(batch_size=batch_size, num_epochs=NUM_EPOCHS, lr=LR, weight_decay=WEIGHT_DECAY,
-                        num_workers=NUM_WORKERS, device=DEVICE)
+                        num_workers=NUM_WORKERS, device=DEVICE, model_save_path= model_save_path)
 
     #cfg = TrainerConfig(batch_size=batch_size, num_epochs=20, lr=1e-3, weight_decay=WEIGHT_DECAY,
     #                    num_workers=NUM_WORKERS, device=DEVICE)
 
     trainer = Trainer(model, train_loader, val_loader, cfg)
     stats = trainer.fit(cfg.num_epochs)
+
     return stats
 
 # ---------------------------
@@ -851,16 +939,6 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
 if __name__ == "__main__":
     # optional: set target_size to crop/resize tiles to a common input size (e.g., 512x512)
     TARGET_SIZE = 256  # or (512,512)
-
-    x = torch.randn(4, 3, 256, 256)
-
-    model_custom = UNet(in_channels=3, n_classes=6, encoder_type="custom")
-    y1 = model_custom(x)
-    print("Custom:", y1.shape)  # ✅ torch.Size([4, 6, 256, 256])
-
-    model_resnet = UNet(in_channels=3, n_classes=6, encoder_type="resnet34")
-    y2 = model_resnet(x)
-    print("ResNet:", y2.shape)  # ✅ torch.Size([4, 6, 256, 256])
 
     results = build_and_run(RGB_FOLDER, PC_FOLDER, VECTOR_FOLDER, LABEL_FOLDER, batch_size=BATCH_SIZE,
                             target_size=TARGET_SIZE)
