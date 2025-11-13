@@ -277,6 +277,10 @@ class UNet(nn.Module):
         # 1. Encoder setup
         # -------------------------------------------------------
         if encoder_type == "resnet34":
+            # Channel dimensions from encoder
+            enc_channels = [64, 64, 128, 256]  # e1–e4
+            center_channels = 512
+
             backbone = resnet34(weights="IMAGENET1K_V1")
             # Replace first conv to handle arbitrary input channels
             backbone.conv1 = nn.Conv2d(
@@ -290,9 +294,20 @@ class UNet(nn.Module):
             self.enc4 = backbone.layer3  # Output: 256 channels
             self.center = backbone.layer4  # Output: 512 channels
 
-            # Channel dimensions from encoder
-            enc_channels = [64, 64, 128, 256]  # e1–e4
-            center_channels = 512
+            self.up4 = nn.ConvTranspose2d(512, 256, kernel_size=2, stride=2)
+            self.dec4 = ConvBlock(512, 256)  # up4(512→256) + e4(256) = 512 in
+
+            self.up3 = nn.ConvTranspose2d(256, 128, kernel_size=2, stride=2)
+            self.dec3 = ConvBlock(256, 128)  # up3(256→128) + e3(128) = 256 in
+
+            self.up2 = nn.ConvTranspose2d(128, 64, kernel_size=2, stride=2)
+            self.dec2 = ConvBlock(128, 64)  # up2(128→64) + e2(64) = 128 in
+
+            self.up1 = nn.ConvTranspose2d(64, 64, kernel_size=2, stride=2)
+            self.dec1 = ConvBlock(128, 64)  # up1(64→64) + e1(64) = 128 in
+
+            # --- Final output ---
+            self.out_conv = nn.Conv2d(64, n_classes, kernel_size=1)
 
         else:
             # Custom encoder path
@@ -310,23 +325,20 @@ class UNet(nn.Module):
                             base_filters * 4, base_filters * 8]
             center_channels = base_filters * 16
 
-        # -------------------------------------------------------
-        # 2. Decoder setup (mirrors encoder)
-        # -------------------------------------------------------
-        self.up4 = nn.ConvTranspose2d(center_channels, enc_channels[3], 2, 2)
-        self.dec4 = ConvBlock(center_channels, enc_channels[3])
+            self.up4 = nn.ConvTranspose2d(center_channels, enc_channels[3], 2, 2)
+            self.dec4 = ConvBlock(center_channels, enc_channels[3])
 
-        self.up3 = nn.ConvTranspose2d(enc_channels[3], enc_channels[2], 2, 2)
-        self.dec3 = ConvBlock(enc_channels[3], enc_channels[2])
+            self.up3 = nn.ConvTranspose2d(enc_channels[3], enc_channels[2], 2, 2)
+            self.dec3 = ConvBlock(enc_channels[3], enc_channels[2])
 
-        self.up2 = nn.ConvTranspose2d(enc_channels[2], enc_channels[1], 2, 2)
-        self.dec2 = ConvBlock(enc_channels[2], enc_channels[1])
+            self.up2 = nn.ConvTranspose2d(enc_channels[2], enc_channels[1], 2, 2)
+            self.dec2 = ConvBlock(enc_channels[2], enc_channels[1])
 
-        self.up1 = nn.ConvTranspose2d(enc_channels[1], enc_channels[0], 2, 2)
-        self.dec1 = ConvBlock(enc_channels[1], enc_channels[0])
+            self.up1 = nn.ConvTranspose2d(enc_channels[1], enc_channels[0], 2, 2)
+            self.dec1 = ConvBlock(enc_channels[1], enc_channels[0])
 
-        # Final output
-        self.out_conv = nn.Conv2d(enc_channels[0], n_classes, kernel_size=1)
+            # Final output
+            self.out_conv = nn.Conv2d(enc_channels[0], n_classes, kernel_size=1)
 
     # -------------------------------------------------------
     # 3. Forward pass
@@ -341,11 +353,11 @@ class UNet(nn.Module):
 
         elif self.encoder_type == "resnet34":
             # ResNet forward structure
-            e1 = self.enc1(x)               # [B, 64, H/2, W/2]
-            e2 = self.enc2(self.pool1(e1))  # [B, 64, H/4, W/4]
-            e3 = self.enc3(e2)              # [B, 128, H/8, W/8]
-            e4 = self.enc4(e3)              # [B, 256, H/16, W/16]
-            c = self.center(e4)             # [B, 512, H/32, W/32]
+            e1 = self.enc1(x)
+            e2 = self.enc2(self.pool1(e1))
+            e3 = self.enc3(e2)
+            e4 = self.enc4(e3)
+            c = self.center(e4)
 
         # Decoder
         d4 = self.dec4(torch.cat([self.up4(c), e4], dim=1))  # 512→256
