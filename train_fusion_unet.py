@@ -52,10 +52,10 @@ NO_DATA_VALUE = -32768
 # training settings
 SEED = 42
 TRAIN_TEST_SPLIT = 0.8   # fraction of tiles used for training
-BATCH_SIZE = 4
+BATCH_SIZE = 8
 NUM_WORKERS = 24
 NUM_EPOCHS = 60
-LR = 1e-3
+LR = 1e-4
 WEIGHT_DECAY = 1e-5
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 NUM_CLASSES = 6  # 1..6 vegetation classes + 7 -> Others/other/ignore
@@ -512,6 +512,10 @@ class Trainer:
 
                 lbls = lbls - 1
                 lbls[lbls == -32769] = NO_DATA_VALUE
+
+                if lbls.shape[1:] != logits.shape[2:]:
+                    # crop labels to match logits
+                    lbls = lbls[:, :logits.shape[2], :logits.shape[3]]
 
                 loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
                 running_loss += loss.item() * imgs.size(0)
