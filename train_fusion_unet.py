@@ -48,13 +48,12 @@ LABEL_FOLDER = "/data/mcclelland/processed/training/raster/"
 OUTPUT_DIR = f"{BASE_FOLDER}models/unet/"
 NO_DATA_VALUE = -32768
 
-
 # training settings
 SEED = 42
 TRAIN_TEST_SPLIT = 0.8   # fraction of tiles used for training
-BATCH_SIZE = 8
-NUM_WORKERS = 24
-NUM_EPOCHS = 60
+BATCH_SIZE = 4
+NUM_WORKERS = 8
+NUM_EPOCHS = 20
 LR = 1e-4
 WEIGHT_DECAY = 1e-5
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -104,49 +103,112 @@ def list_tiles_in_folder(folder: str) -> Dict[str, str]:
 def merge_tile_inputs(tile_tuple, out_dir):
     """
     Merge aligned rasters (RGB, PC, vector metrics) into a single multiband GeoTIFF.
+    Only merges the paths that are provided (not None or empty).
+    Returns: (tile_id, merged_path, label_path)
     """
     tile_id, rgb_path, pc_path, vec_path, label_path = tile_tuple
-    out_path = os.path.join(out_dir, f"{tile_id}_merged.tif")
+    output_name = build_output_name(tile_id, rgb_path, pc_path, vec_path)
+    out_path = os.path.join(out_dir, output_name)
 
     if os.path.exists(out_path):
-        return (tile_id, out_path, label_path)
+        return tile_id, out_path, label_path
 
-    with rasterio.open(rgb_path) as rgb, \
-            rasterio.open(pc_path) as pc, \
-            rasterio.open(vec_path) as vec:
+    # Collect valid sources
+    src_paths = []
+    for p in [rgb_path, pc_path, vec_path]:
+        if p:  # not None or empty string
+            src_paths.append(p)
 
-        meta = rgb.meta.copy()
-        meta.update({
-            "count": rgb.count + pc.count + vec.count,
-            "dtype": np.float32
-        })
+    if not src_paths:
+        raise ValueError(f"No valid input rasters provided for tile {tile_id}")
 
-        with rasterio.open(out_path, "w", **meta) as dst:
-            offset = 0
-            for src in [rgb, pc, vec]:
-                for b in range(1, src.count + 1):
-                    dst.write(src.read(b), offset + b)
-                offset += src.count
+    # Open sources
+    src_files = [rasterio.open(p) for p in src_paths]
 
-    return (tile_id, out_path, label_path)
+    # Build metadata based on first valid source
+    meta = src_files[0].meta.copy()
+    total_bands = sum(src.count for src in src_files)
+    meta.update({
+        "count": total_bands,
+        "dtype": np.float32
+    })
+
+    # Write merged raster
+    with rasterio.open(out_path, "w", **meta) as dst:
+        band_offset = 0
+        for src in src_files:
+            for b in range(1, src.count + 1):
+                dst.write(src.read(b), band_offset + b)
+            band_offset += src.count
+
+    # Close sources
+    for src in src_files:
+        src.close()
+
+    return tile_id, out_path, label_path
 
 
-def match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder):
+def match_tile_paths(rgb_folder="", pc_folder="", vec_folder="", label_folder=""):
     """
-    Return list of (tile_id, rgb_path, pc_path, vec_path, label_path) for tile ids present in all folders.
+    Return list of (tile_id, rgb_path, pc_path, vec_path, label_path) for tile ids present in all non-empty folders.
+    If a folder string is empty, that modality is ignored.
     """
-    rgb = list_tiles_in_folder(rgb_folder)
-    pc = list_tiles_in_folder(pc_folder)
-    vec = list_tiles_in_folder(vec_folder)
-    lab = list_tiles_in_folder(label_folder)
+    tile_dicts = {}
+    modalities = []
 
-    common = set(rgb.keys()) & set(pc.keys()) & set(vec.keys()) & set(lab.keys())
+    if rgb_folder:
+        rgb = list_tiles_in_folder(rgb_folder)
+        tile_dicts['rgb'] = rgb
+        modalities.append('rgb')
+    if pc_folder:
+        pc = list_tiles_in_folder(pc_folder)
+        tile_dicts['pc'] = pc
+        modalities.append('pc')
+    if vec_folder:
+        vec = list_tiles_in_folder(vec_folder)
+        tile_dicts['vec'] = vec
+        modalities.append('vec')
+    if label_folder:
+        lab = list_tiles_in_folder(label_folder)
+        tile_dicts['lab'] = lab
+        modalities.append('lab')
+
+    # compute intersection of tile_ids
+    if not modalities:
+        return []
+
+    common = set(tile_dicts[modalities[0]].keys())
+    for mod in modalities[1:]:
+        common &= set(tile_dicts[mod].keys())
+
     tiles = []
     for tid in sorted(common):
-        tiles.append((tid, rgb[tid], pc[tid], vec[tid], lab[tid]))
-    print(f"[INFO] Found {len(tiles)} matching tiles across folders.")
+        tile_entry = [tid]
+        for mod in modalities:
+            tile_entry.append(tile_dicts[mod][tid])
+        tiles.append(tuple(tile_entry))
+
+    print(f"[INFO] Found {len(tiles)} matching tiles across folders: {modalities}")
     return tiles
 
+
+def build_output_name(tile_id, rgb_path, pc_path, vec_path):
+    parts = []
+
+    if rgb_path:
+        parts.append("rgb")
+    if pc_path:
+        parts.append("pc")
+    if vec_path:
+        parts.append("vec")
+
+    # If no inputs are present, fall back to tile_id only
+    if not parts:
+        return f"{tile_id}_merged.tif"
+
+    name = tile_id + "_" + "_".join(parts) + "_merged.tif"
+    print("Output name:" + name + " used for merge.")
+    return name
 
 # ---------------------------
 # Dataset
@@ -862,14 +924,54 @@ def prepare_train_val_datasets(
 
 def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
                   batch_size=BATCH_SIZE, target_size=None):
+
+    run_id = 3
+
+    ALL_RGB = rgb_folder
+    ALL_PC = pc_folder
+    ALL_VEC = vec_folder
+
+    # --- Mapping depending on run_id ---
+    folder_config = {
+        1: {"rgb": "", "pc": ALL_PC, "vec": ALL_VEC,
+            "train": "train_patches_pc_vec_metrics.json",
+            "val": "val_patches_pc_vec_metrics.json",
+            "model": "best_model_540_5929_560_5928_pc_vec.pth"},
+
+        2: {"rgb": ALL_RGB, "pc": "", "vec": ALL_VEC,
+            "train": "train_patches_rgb_vec_metrics.json",
+            "val": "val_patches_rgb_vec_metrics.json",
+            "model": "best_model_540_5929_560_5928_rgb_vec.pth"},
+
+        3: {"rgb": ALL_RGB, "pc": ALL_PC, "vec": "",
+            "train": "train_patches_rgb_pc_metrics.json",
+            "val": "val_patches_rgb_pc_metrics.json",
+            "model": "best_model_540_5929_560_5928_rgb_pc.pth"},
+    }
+
+    # --- Load selected config ---
+    cfg = folder_config[run_id]
+
+    rgb_folder = cfg["rgb"]
+    pc_folder = cfg["pc"]
+    vec_folder = cfg["vec"]
+
+    train_path = os.path.join(OUTPUT_DIR, cfg["train"])
+    val_path = os.path.join(OUTPUT_DIR, cfg["val"])
+    model_name = cfg["model"]
+
+    print(f"[INFO] run_id={run_id}")
+    print(f"[INFO] rgb_folder = {rgb_folder or 'EMPTY'}")
+    print(f"[INFO] pc_folder  = {pc_folder or 'EMPTY'}")
+    print(f"[INFO] vec_folder = {vec_folder or 'EMPTY'}")
+    print(f"[INFO] train_path = {train_path}")
+    print(f"[INFO] val_path   = {val_path}")
+    print(f"[INFO] model_name = {model_name}")
+
     tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
+    tiles = [t[:run_id] + ("",) + t[run_id:] for t in tiles]
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
-
-    train_path = os.path.join(OUTPUT_DIR, "train_patches_4.json")
-    val_path = os.path.join(OUTPUT_DIR, "val_patches_4.json")
-    #train_path = ""
-    #val_path = ""
 
     if os.path.exists(train_path) and os.path.exists(val_path):
         with open(train_path) as f:
@@ -909,7 +1011,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     val_loader = DataLoader(val_ds, batch_size=max(1, batch_size // 2), shuffle=False, num_workers=NUM_WORKERS,
                             pin_memory=True)
 
-    model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
+    #model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
 
     #state_dict = torch.load("/data/mcclelland/processed/dl_metrics/models/unet/best_model_1.pth", map_location="cpu")
     #state_dict.pop("out_conv.weight", None)
@@ -925,7 +1027,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
         encoder_type="resnet34"  # ← transfer learning ON
     )
 
-    model_save_path = os.path.join(OUTPUT_DIR, "best_model_4.pth")
+    model_save_path = os.path.join(OUTPUT_DIR, model_name)
     cfg = TrainerConfig(batch_size=batch_size, num_epochs=NUM_EPOCHS, lr=LR, weight_decay=WEIGHT_DECAY,
                         num_workers=NUM_WORKERS, device=DEVICE, model_save_path= model_save_path)
 
