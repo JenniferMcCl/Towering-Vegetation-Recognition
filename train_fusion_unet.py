@@ -53,7 +53,7 @@ SEED = 42
 TRAIN_TEST_SPLIT = 0.8   # fraction of tiles used for training
 BATCH_SIZE = 4
 NUM_WORKERS = 8
-NUM_EPOCHS = 20
+NUM_EPOCHS = 60
 LR = 1e-4
 WEIGHT_DECAY = 1e-5
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -925,51 +925,59 @@ def prepare_train_val_datasets(
 def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
                   batch_size=BATCH_SIZE, target_size=None):
 
-    run_id = 3
+    run_id = 0
 
-    ALL_RGB = rgb_folder
-    ALL_PC = pc_folder
-    ALL_VEC = vec_folder
+    if run_id > 0:
 
-    # --- Mapping depending on run_id ---
-    folder_config = {
-        1: {"rgb": "", "pc": ALL_PC, "vec": ALL_VEC,
-            "train": "train_patches_pc_vec_metrics.json",
-            "val": "val_patches_pc_vec_metrics.json",
-            "model": "best_model_540_5929_560_5928_pc_vec.pth"},
+        ALL_RGB = rgb_folder
+        ALL_PC = pc_folder
+        ALL_VEC = vec_folder
 
-        2: {"rgb": ALL_RGB, "pc": "", "vec": ALL_VEC,
-            "train": "train_patches_rgb_vec_metrics.json",
-            "val": "val_patches_rgb_vec_metrics.json",
-            "model": "best_model_540_5929_560_5928_rgb_vec.pth"},
+        # --- Mapping depending on run_id ---
+        folder_config = {
+            1: {"rgb": "", "pc": ALL_PC, "vec": ALL_VEC,
+                "train": "train_patches_pc_vec_metrics.json",
+                "val": "val_patches_pc_vec_metrics.json",
+                "model": "best_model_540_5929_560_5928_pc_vec.pth"},
 
-        3: {"rgb": ALL_RGB, "pc": ALL_PC, "vec": "",
-            "train": "train_patches_rgb_pc_metrics.json",
-            "val": "val_patches_rgb_pc_metrics.json",
-            "model": "best_model_540_5929_560_5928_rgb_pc.pth"},
-    }
+            2: {"rgb": ALL_RGB, "pc": "", "vec": ALL_VEC,
+                "train": "train_patches_rgb_vec_metrics.json",
+                "val": "val_patches_rgb_vec_metrics.json",
+                "model": "best_model_540_5929_560_5928_rgb_vec.pth"},
 
-    # --- Load selected config ---
-    cfg = folder_config[run_id]
+            3: {"rgb": ALL_RGB, "pc": ALL_PC, "vec": "",
+                "train": "train_patches_rgb_pc_metrics.json",
+                "val": "val_patches_rgb_pc_metrics.json",
+                "model": "best_model_540_5929_560_5928_rgb_pc.pth"},
+        }
 
-    rgb_folder = cfg["rgb"]
-    pc_folder = cfg["pc"]
-    vec_folder = cfg["vec"]
+        # --- Load selected config ---
+        cfg = folder_config[run_id]
 
-    train_path = os.path.join(OUTPUT_DIR, cfg["train"])
-    val_path = os.path.join(OUTPUT_DIR, cfg["val"])
-    model_name = cfg["model"]
+        rgb_folder = cfg["rgb"]
+        pc_folder = cfg["pc"]
+        vec_folder = cfg["vec"]
 
-    print(f"[INFO] run_id={run_id}")
-    print(f"[INFO] rgb_folder = {rgb_folder or 'EMPTY'}")
-    print(f"[INFO] pc_folder  = {pc_folder or 'EMPTY'}")
-    print(f"[INFO] vec_folder = {vec_folder or 'EMPTY'}")
-    print(f"[INFO] train_path = {train_path}")
-    print(f"[INFO] val_path   = {val_path}")
-    print(f"[INFO] model_name = {model_name}")
+        train_path = os.path.join(OUTPUT_DIR, cfg["train"])
+        val_path = os.path.join(OUTPUT_DIR, cfg["val"])
+        model_name = cfg["model"]
 
-    tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
-    tiles = [t[:run_id] + ("",) + t[run_id:] for t in tiles]
+        print(f"[INFO] run_id={run_id}")
+        print(f"[INFO] rgb_folder = {rgb_folder or 'EMPTY'}")
+        print(f"[INFO] pc_folder  = {pc_folder or 'EMPTY'}")
+        print(f"[INFO] vec_folder = {vec_folder or 'EMPTY'}")
+        print(f"[INFO] train_path = {train_path}")
+        print(f"[INFO] val_path   = {val_path}")
+        print(f"[INFO] model_name = {model_name}")
+
+        tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
+        tiles = [t[:run_id] + ("",) + t[run_id:] for t in tiles]
+    else:
+        tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
+        train_path = "train_patches_all_metrics.json"
+        val_path = "val_patches_all_metrics.json"
+        model_name = "best_md_540_5929_560_5928_540_5929_541_5928_all_metrics.pth"
+
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
 
@@ -1011,7 +1019,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     val_loader = DataLoader(val_ds, batch_size=max(1, batch_size // 2), shuffle=False, num_workers=NUM_WORKERS,
                             pin_memory=True)
 
-    #model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
+    model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
 
     #state_dict = torch.load("/data/mcclelland/processed/dl_metrics/models/unet/best_model_1.pth", map_location="cpu")
     #state_dict.pop("out_conv.weight", None)
@@ -1021,11 +1029,11 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     # 4. Replace output layer with correct number of classes (6)
     #model.out_conv = nn.Conv2d(model.out_conv.in_channels, 6, kernel_size=1)
 
-    model = UNet(
-        in_channels=in_channels,
-        n_classes=NUM_CLASSES,
-        encoder_type="resnet34"  # ← transfer learning ON
-    )
+    #model = UNet(
+   #     in_channels=in_channels,
+    #    n_classes=NUM_CLASSES,
+   #     encoder_type="resnet34"  # ← transfer learning ON
+   # )
 
     model_save_path = os.path.join(OUTPUT_DIR, model_name)
     cfg = TrainerConfig(batch_size=batch_size, num_epochs=NUM_EPOCHS, lr=LR, weight_decay=WEIGHT_DECAY,
