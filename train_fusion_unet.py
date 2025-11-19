@@ -325,8 +325,8 @@ class ConvBlock(nn.Module):
         )
 
     def forward(self, x):
+        #check_stats(x, NO_DATA_VALUE)
         return self.conv(x)
-
 
 # -----------------------
 # UNet with optional ResNet34 encoder
@@ -453,6 +453,15 @@ def masked_cross_entropy_loss(pred, target, ignore_index=-1):
     target = target.clone()
     target[target == NO_DATA_VALUE] = ignore_index
 
+    # Debug logits
+    if torch.isnan(pred).any() or torch.isinf(pred).any():
+        print("LOGIT ERROR:",
+              pred.min().item(), pred.max().item(),
+              torch.isnan(pred).sum(), torch.isinf(pred).sum())
+
+    # Optional: stabilize logits
+    pred = torch.clamp(pred, -50, 50)
+
     loss = F.cross_entropy(pred, target.long(), ignore_index=ignore_index)
     return loss
 
@@ -550,14 +559,23 @@ class Trainer:
             if lbls.ndim == 4 and lbls.size(1) == 1:
                 lbls = lbls.squeeze(1)
 
+            # Convert to int immediately
+            lbls = lbls.long()
+
+            # Shift labels
             lbls = lbls - 1
+
+            # Replace no-data
             lbls[lbls == -32769] = NO_DATA_VALUE
+
+            # Final safety check
+            assert lbls.dtype == torch.long
 
             if lbls.shape[1:] != logits.shape[2:]:
                 # crop labels to match logits
                 lbls = lbls[:, :logits.shape[2], :logits.shape[3]]
 
-            loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
+            loss = masked_cross_entropy_loss(logits, lbls, ignore_index=IGNORE_LABEL)
             loss.backward()
             self.optim.step()
             running_loss += loss.item() * imgs.size(0)
@@ -575,17 +593,25 @@ class Trainer:
                 if lbls.ndim == 4 and lbls.size(1) == 1:
                     lbls = lbls.squeeze(1)
 
+                # Convert to int immediately
+                lbls = lbls.long()
+
+                # Shift labels
                 lbls = lbls - 1
+
+                # Replace no-data
                 lbls[lbls == -32769] = NO_DATA_VALUE
 
+                # Final safety check
+                assert lbls.dtype == torch.long
                 if lbls.shape[1:] != logits.shape[2:]:
                     # crop labels to match logits
                     lbls = lbls[:, :logits.shape[2], :logits.shape[3]]
 
-                loss = masked_cross_entropy_loss(logits, lbls, ignore_index=-1)
+                loss = masked_cross_entropy_loss(logits, lbls, ignore_index=IGNORE_LABEL)
                 running_loss += loss.item() * imgs.size(0)
                 preds = logits.argmax(dim=1).cpu()
-                cm = compute_confusion_matrix(preds, lbls.cpu(), NUM_CLASSES, ignore_index=-1)
+                cm = compute_confusion_matrix(preds, lbls.cpu(), NUM_CLASSES, ignore_index=IGNORE_LABEL)
                 cm_total += cm
 
         stats = per_class_iou_f1(cm_total)
@@ -666,6 +692,32 @@ class Trainer:
 # ---------------------------
 # helper: build dataloaders and run
 # ---------------------------
+
+def check_stats(x, custom_nan):
+    # Detach so numpy can read it
+    x_np = x.detach().cpu().numpy()
+
+    # Replace custom nan
+    x_clean = np.where(x_np == custom_nan, np.nan, x_np)
+
+    mn = np.nanmin(x_clean)
+    mx = np.nanmax(x_clean)
+    mu = np.nanmean(x_clean)
+    sd = np.nanstd(x_clean)
+
+    # Conditions
+    check_vals = {1e6, 1e9, np.inf, -np.inf}
+    if (mn in check_vals or mx in check_vals or
+        mu in check_vals or sd in check_vals or
+        not (0 <= mn <= 1) or not (0 <= mx <= 1)):
+
+        for c in range(x.shape[1]):
+            xc = x_np[:, c]
+            print(
+                f"Channel {c}: min={np.min(xc)}, max={np.max(xc)}, "
+                f"mean={np.mean(xc)}, std={np.std(xc)}"
+            )
+
 def balance_patches(pairs, nodata=-1, output_plot="class_distribution.png", balance_factor=1.0):
     """
     Removes fully-nodata label patches, computes class distribution,
