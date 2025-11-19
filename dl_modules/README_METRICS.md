@@ -22,7 +22,9 @@ The output is a **raster with selectable bands** used as **DL training input** (
 
 ## RGB-DERIVED STRUCTURE METRICS
 
-The RGB metrics are calculated from the multispectral GeoTIFF bands and include **edge detection, texture, connected components, and structure tensor analysis**.
+The RGB metrics are calculated from the multispectral GeoTIFF bands and include **edge detection, texture, connected components, and structure tensor analysis**, as well as **vegetation indices (VIs) derived from RGB bands**.
+
+---
 
 ### Sobel Edge Magnitude
 
@@ -45,6 +47,8 @@ Forest → ~~~~~~~~
 Orchard →  O   O   O
 ```
 
+- **Units:** pixel intensity (unitless if normalized 0–1, otherwise same as input)
+
 ---
 
 ### Sobel Edge Direction
@@ -56,6 +60,7 @@ theta = arctan2(∂I/∂y, ∂I/∂x)
 ```
 
 - Angle in radians relative to x-axis  
+- **Units:** degrees or radians, depending on implementation  
 
 ---
 
@@ -65,6 +70,7 @@ theta = arctan2(∂I/∂y, ∂I/∂x)
 
 ```python
 sigma^2 = (1/N) * sum((I - mean(I))**2)
+sigma = sqrt(sigma^2)
 ```
 
 - **Window size:** `local_std_window` (default 5×5)  
@@ -79,6 +85,67 @@ Uniform crops: -----------
 Orchard:    O  O  O  O
 Forest:     ~~~^^~~^^~~
 ```
+
+- **Units:** intensity² (variance), same as pixel units; standard deviation has same units as pixels  
+
+---
+
+### Structure Tensor (Eigenvalues / Orientation)
+
+**Purpose:** Measure anisotropy and dominant edge orientation in local patches.  
+
+```python
+J = [[Ix^2, Ix*Iy],
+     [Ix*Iy, Iy^2]]  # local structure tensor
+
+eigvals, eigvecs = eigen_decomposition(J)
+```
+
+- **eigvals:** measure local anisotropy (unitless)  
+- **dominant orientation:** angle of major eigenvector  
+- Helps identify **row alignment** in crops or linear canopy structures  
+
+---
+
+### Connected Component Metrics
+
+**Purpose:** Characterize discrete objects (blobs) in binary masks of vegetation / canopy edges.  
+
+- **Size / Area:** number of pixels in component  
+- **Roundness:**  
+
+```python
+roundness = 4 * π * area / perimeter^2
+```
+
+- **Bounding Box Elongation:** ratio of longest width / shortest width  
+- Useful to quantify **tree crown shape**, **row alignment**, or **plant patch geometry**  
+
+---
+
+### RGB Vegetation Indices (VIs)
+
+Derived from RGB bands to estimate vegetation greenness and density. **Unitless, typical range ≈ [-1,1] unless noted.**
+
+| VI | Formula | Notes / Units |
+|----|---------|---------------|
+| **VDVI** | (2 * G − R − B) / (2 * G + R + B) | Visible-band difference vegetation index | 
+| **NGRDI** | (G − R) / (G + R) | Normalized green–red difference |
+| **VARI** | (G − R) / (G + R − B) | Visible atmospherically resistant index |
+| **GRRI** | G / R | Green–red ratio index |
+| **VEG** | G / (Ra * B * (1 − a)), a = 0.667 | Vegetative index | 
+| **MGRVI** | (G² − R²) / (G² + R²) | Modified green–red vegetation index | 
+
+- **Units:** all unitless  
+- **Purpose:** highlight vegetation greenness, canopy density, or stress patterns in crops and forests  
+
+---
+
+### Notes
+
+- All RGB metrics are computed per-pixel on the resampled multispectral GeoTIFF.  
+- When combining with LiDAR-derived height / DSM data, some metrics (e.g., Z, VDVI) can be used to derive additional structural parameters or mask vegetation areas.  
+- Window-based metrics (Local Std, Structure Tensor) use configurable window sizes; recommended default is 5×5 pixels.  
 
 ---
 
@@ -233,7 +300,7 @@ area = cluster_hull.area
 ```python
 n_points = len(cluster_points)
 ```
-- **Bounding Box Width/Lenght:**  
+- **Bounding Box Width/Length:**  
 ```python
 width = maxx - minx
 length = maxy - miny
@@ -263,45 +330,52 @@ range_z = np.max(cluster_points.z) - np.min(cluster_points.z)
 
 ## BAND TABLE
 
-| Source   | Band | Metric / Name                 | Unit / Notes       |
-|----------|------|-------------------------------|--------------------|
-| RGB      | 1    | Sobel Magnitude               | edge strength      |
-| RGB      | 2    | Sobel Direction               | degrees            |
-| RGB      | 3    | Local Std / Texture           | intensity variance |
-| RGB      | 4    | Structure Tensor (eigenval1)  | anisotropy         |
-| RGB      | 5    | Structure Tensor (eigenval2)  | anisotropy         |
-| RGB      | 6    | Connected Component Area      | pixels             |
-| RGB      | 7    | Connected Component Roundness | 4π·area/perimeter² |
-| RGB      | 8    | Bounding Box Elongation       | width/height ratio |
-| LiDAR    | 1    | Max Height                    | meters             |
-| LiDAR    | 2    | Mean Height                   | meters             |
-| LiDAR    | 3    | Std Height                    | meters             |
-| LiDAR    | 4    | P25                           | meters             |
-| LiDAR    | 5    | P50                           | meters             |
-| LiDAR    | 6    | P75                           | meters             |
-| LiDAR    | 7    | P95                           | meters             |
-| LiDAR    | 8    | Point Density                 | points/m²          |
-| LiDAR    | 9    | Height CV (Std/Mean)          | unitless           |
-| Vector   | 1    | Polygon Area                  | m²                 |
-| Vector   | 2    | Polygon Point Count           | count              |
-| Vector   | 3    | Polygon Width                 | meters             |
-| Vector   | 4    | Polygon Height                | meters             |
-| Vector   | 5    | Line Length                   | meters             |
-| Vector   | 6    | Line Orientation              | degrees            |
-| Vector   | 7    | Polygon Mask                  | binary             |
-| Vector   | 8    | Line Mask                     | binary             |
-| Vector   | 9    | Watershed Area                | m²                 |
-| Vector   | 10   | Watershed Scaled Height       | scaled 0–1         |
-| Vector   | 11   | Watershed Mask                | binary             |
-| Vector   | 12   | Cluster Area (Convex Hull)    | m²                 |
-| Vector   | 13   | Cluster Point Count           | count              |
-| Vector   | 14   | Polygon Length                | meters             |
-| Vector   | 15   | Polygon Width                 | meters             |
-| Vector   | 16   | Classified Mask               | scaled 0–1         |
-| Vector   | 17   | Mean Height (Z)               | meters             |
-| Vector   | 18   | Min Height (Z)                | meters             |
-| Vector   | 19   | Max Height (Z)                | meters             |
-| Vector   | 20   | Height Range (Z)              | meters             |
+| Source | Band | Metric / Name                         | Unit / Notes |
+|--------|------|----------------------------------------|--------------|
+| RGB    | 1    | Sobel Magnitude                        | unitless — gradient magnitude (pixel intensity units) |
+| RGB    | 2    | Sobel Direction                        | degrees (0–360) |
+| RGB    | 3    | Structure Tensor orientation (eigenval)| unitless — anisotropy / orientation measure (relative) |
+| RGB    | 4    | Bounding Box Elongation                | unitless — ratio (longest_width / shortest_width) |
+| RGB    | 5    | Connected Component Size               | pixels — number of pixels in component |
+| RGB    | 6    | Connected Component Roundness          | unitless — 4π·area / perimeter² |
+| RGB    | 7    | Local Variance                         | (pixel value)² — variance of intensity in local window |
+| RGB    | 8    | Local Standard Deviation               | pixel value units — std of intensity in local window |
+| RGB    | 9    | Height (Z)                             | meters (when stacked with LiDAR height) |
+| RGB    | 10   | VDVI                                   | unitless — vegetation index, typical range ≈ [-1, 1] |
+| RGB    | 11   | NGRDI                                  | unitless — (G−R)/(G+R), typical range ≈ [-1, 1] |
+| RGB    | 12   | VARI                                   | unitless — Visible Atmospherically Resistant Index, typical range ≈ [-1, 1] |
+| RGB    | 13   | GRRI                                   | unitless — green / red ratio or normalized ratio; positive, range depends on normalization |
+| RGB    | 14   | VEG                                    | unitless — generic vegetation index (implementation dependent; often [−1, 1] or ≥0) |
+| RGB    | 15   | MGRVI                                  | unitless — modified green–red vegetation index; typical range ≈ [-1, 1] |
+| LiDAR    | 1    | Max Height                         | meters            |
+| LiDAR    | 2    | Mean Height                        | meters            |
+| LiDAR    | 3    | Std Height                         | meters            |
+| LiDAR    | 4    | P25                                | meters            |
+| LiDAR    | 5    | P50                                | meters            |
+| LiDAR    | 6    | P75                                | meters            |
+| LiDAR    | 7    | P95                                | meters            |
+| LiDAR    | 8    | Point Density                      | points/m²         |
+| LiDAR    | 9    | Height CV (Std/Mean)               | unitless          |
+| Vector   | 1    | Polygon Area                       | m²                |
+| Vector   | 2    | Polygon Point Count                | count             |
+| Vector   | 3    | Polygon Width                      | meters            |
+| Vector   | 4    | Polygon Height                     | meters            |
+| Vector   | 5    | Line Length                        | meters            |
+| Vector   | 6    | Line Orientation                   | degrees           |
+| Vector   | 7    | Polygon Mask                       | binary            |
+| Vector   | 8    | Line Mask                          | binary            |
+| Vector   | 9    | Watershed Area                     | m²                |
+| Vector   | 10   | Watershed Scaled Height            | scaled 0–1        |
+| Vector   | 11   | Watershed Mask                     | binary            |
+| Vector   | 12   | Cluster Area (Convex Hull)         | m²                |
+| Vector   | 13   | Cluster Point Count                | count             |
+| Vector   | 14   | Polygon Length                     | meters            |
+| Vector   | 15   | Polygon Width                      | meters            |
+| Vector   | 16   | Classified Mask                    | scaled 0–1        |
+| Vector   | 17   | Mean Height (Z)                    | meters            |
+| Vector   | 18   | Min Height (Z)                     | meters            |
+| Vector   | 19   | Max Height (Z)                     | meters            |
+| Vector   | 20   | Height Range (Z)                   | meters            |
 
 ---
 
