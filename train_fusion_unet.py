@@ -44,9 +44,12 @@ RGB_FOLDER = f"{BASE_FOLDER}rgb_all_interp/"
 PC_FOLDER = f"{BASE_FOLDER}pc_all/"
 VECTOR_FOLDER = f"{BASE_FOLDER}vector/"
 
-LABEL_FOLDER = "/data/mcclelland/processed/training/raster/"
-OUTPUT_DIR = f"{BASE_FOLDER}models/unet/"
+TRAINING_PATH = "/data/mcclelland/processed/training/"
+
+LABEL_FOLDER = f"{TRAINING_PATH}raster/"
+OUTPUT_DIR = f"/data/mcclelland/processed/models/"
 NO_DATA_VALUE = -32768
+
 
 # training settings
 SEED = 42
@@ -855,7 +858,7 @@ def prepare_train_val_datasets(
     if crop_function is None:
         raise ValueError("You must provide a crop_function(tile_path, target_size) that returns patches.")
 
-    out_dir = "/data/mcclelland/processed/training/tmp/"
+    out_dir = f"{OUTPUT_DIR}tmp/"
 
     # --- 1️⃣ Crop each large tile into patches ---
     all_patches = []
@@ -974,9 +977,9 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
         tiles = [t[:run_id] + ("",) + t[run_id:] for t in tiles]
     else:
         tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
-        train_path = "train_patches_all_metrics.json"
-        val_path = "val_patches_all_metrics.json"
-        model_name = "best_md_540_5929_560_5928_540_5929_541_5928_all_metrics.pth"
+        train_path = os.path.join(OUTPUT_DIR, "train_patches_all_metrics.json")
+        val_path = os.path.join(OUTPUT_DIR, "val_patches_all_metrics.json")
+        model_name = os.path.join(OUTPUT_DIR, "best_md_540_5929_560_5928_540_5929_541_5928_all_metrics.pth")
 
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
