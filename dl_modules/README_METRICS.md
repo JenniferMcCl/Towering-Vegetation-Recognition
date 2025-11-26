@@ -125,7 +125,7 @@ roundness = 4 * π * area / perimeter^2
 
 ### RGB Vegetation Indices (VIs)
 
-Derived from RGB bands to estimate vegetation greenness and density. **Unitless, typical range ≈ [-1,1] unless noted.**
+Derived from RGB bands to estimate vegetation greenness and density. **Unitless, range ≈ [0,1] unless noted.**
 
 | VI | Formula | Notes / Units |
 |----|---------|---------------|
@@ -138,22 +138,7 @@ Derived from RGB bands to estimate vegetation greenness and density. **Unitless,
 
 - **Units:** all unitless  
 - **Purpose:** highlight vegetation greenness, canopy density, or stress patterns in crops and forests  
-
----
-
-### Notes
-
-- All RGB metrics are computed per-pixel on the resampled multispectral GeoTIFF.  
-- When combining with LiDAR-derived height / DSM data, some metrics (e.g., Z, VDVI) can be used to derive additional structural parameters or mask vegetation areas.  
-- Window-based metrics (Local Std, Structure Tensor) use configurable window sizes; recommended default is 5×5 pixels.  
-
----
-
-### Structure Tensor Metrics
-
-**Purpose:** Analyze local orientation and anisotropy of textures.  
-- Computes eigenvalues of the **structure tensor** in local windows.  
-- Highlights row patterns in crops or directional hedgerows.  
+- ** More information found here: https://link.springer.com/article/10.1186/s13007-019-0418-8#Tab1
 
 ---
 
@@ -194,7 +179,14 @@ Hedgerow:  ========
 
 ---
 
-## LiDAR POINT CLOUD HEIGHT METRICS
+### Notes
+
+- All RGB metrics are computed per-pixel on the resampled multispectral GeoTIFF.  
+- Window-based metrics (Local Std, Structure Tensor) use configurable window sizes; recommended default is 5×5 pixels.  
+
+---
+
+## LiDAR POINT CLOUD HEIGHT/DENSITY METRICS
 
 - **Number of Points in 3x3 window**
 
@@ -249,10 +241,10 @@ area = polygon.area
 ```
 - **Point Count:** number of sampled points inside polygon  
 
-- **Bounding Box Width/Height:**  
+- **Width/Height:**  
 ```python
-width = maxx - minx
-height = maxy - miny
+w, h = polygon_oriented_dims(polygon)
+length = max(w, h)
 ```
 - **Mask:** binary raster (1 inside polygon, 0 outside)
 
@@ -262,7 +254,7 @@ height = maxy - miny
 
 - **Length:**  
 ```python
-length = sum(segment_lengths)
+length = line_length
 ```
 - **Orientation:**  
 ```python
@@ -278,9 +270,9 @@ angle = degrees(atan2(y_end - y_start, x_end - x_start))
 ```python
 area = polygon.area
 ```
-- **Scaled Height:**  
+- **Height:**  
 ```python
-scaled_height = (height - min_height) / (max_height - min_height)
+height = absolute_height
 ```
 - **Mask:** binary raster (1 inside polygon, 0 outside)  
 - Pixels outside any vector shape are set to **custom no-data value** (default -9999)  
@@ -302,8 +294,8 @@ n_points = len(cluster_points)
 ```
 - **Bounding Box Width/Length:**  
 ```python
-width = maxx - minx
-length = maxy - miny
+w, h = polygon_oriented_dims(polygon)
+length = max(w, h)
 ```
 - **Mask:** binary raster (1 inside polygon, 0 outside)
 
