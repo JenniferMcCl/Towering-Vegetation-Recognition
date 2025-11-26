@@ -1,12 +1,13 @@
-"""
-io_utils.py
-I/O and utility helpers for raster and LAS processing.
-
-Provides:
-- get_raster_and_shifted
-- read_raster_bands, save_raster_bands
-- safe_update_raster_bands
-"""
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        io_utils
+# Purpose:     I/O and utility helpers for raster and LAS processing.
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
 
 from typing import Tuple, List, Optional
 import os
@@ -14,7 +15,10 @@ import numpy as np
 import rasterio
 import matplotlib.pyplot as plt
 
+# Internal import
 from ld_modules.las_to_file_creator import LasToFileCreator
+
+#TODO: Add class/namespace for better readability and adapt usage.
 
 def find_matching_mask(rgb_path, mask_folder):
     """
@@ -27,7 +31,6 @@ def find_matching_mask(rgb_path, mask_folder):
     if not os.path.exists(mask_path):
         raise FileNotFoundError(f"No matching mask found for {rgb_path} at {mask_path}")
     return mask_path
-
 
 def read_raster_bands(path: str) -> Tuple[np.ndarray, rasterio.Affine, object]:
     """
@@ -64,7 +67,6 @@ def save_raster_bands(path: str, arr: np.ndarray, transform: rasterio.Affine, cr
         if descriptions:
             for i, desc in enumerate(descriptions, start=1):
                 dst.update_tags(i, description=desc)
-
 
 def safe_update_raster_bands(path: str, new_bands: np.ndarray, new_band_names: List[str], transform, crs, dtype=None, debug: bool = True, use_gpu_interp = True):
     """
@@ -138,8 +140,6 @@ def normalize_stack(stack: np.ndarray, nodata: float = -32768) -> np.ndarray:
             norm_stack[i] = band.astype(np.float32)      # fully nodata band
 
     return norm_stack
-
-
 
 def save_histograms(stack: np.ndarray, names: list, out_folder: str, tile_id):
     os.makedirs(out_folder, exist_ok=True)

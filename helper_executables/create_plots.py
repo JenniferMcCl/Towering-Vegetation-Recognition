@@ -1,3 +1,7 @@
+"""
+    Quick solution to create plots for some hardcoded model results.
+"""
+
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -74,7 +78,7 @@ def plot_train_val_losses(train_losses, val_losses, val_iou, val_f1):
     plt.show()
 
 def main():
-    # Epoch indices
+    #Epoch indices
     epochs_unet = list(range(1, 61))
 
     train_losses_unet = [
@@ -115,7 +119,8 @@ def main():
 
     # Model2
 
-    epochs_unet = list(range(2, 61))
+    #Epoch indices
+    epochs_resnet = list(range(2, 61))
 
     train_losses_resnet = [
         np.nan, 0.7838, 0.6759, 0.5745, 0.5007, 0.5418, 0.3641, 0.3858, np.nan, 0.2477,
@@ -186,14 +191,9 @@ def main():
      0.6420, 0.6536, 0.7159, 0.7922, 0.7915, 0.7823,
      0.8028, 0.7985]
 
-    #plot_classes()
-    #plot_models()
+    plot_classes()
+    plot_models()
     plot_train_val_losses(train_losses_resnet, val_losses_resnet, val_iou_resnet, val_f1_resnet)
-
-
-
-
-
 
 if __name__ == "__main__":
     main()

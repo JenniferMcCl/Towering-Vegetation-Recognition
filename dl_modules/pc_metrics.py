@@ -1,32 +1,74 @@
-"""
-pc_metrics.py
-Compute per-pixel point-cloud metrics and provide a processing function that reads a LAZ/LAS
-and writes/updates per-tile metric rasters.
-"""
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        pc_metrics
+# Purpose:     Compute per-pixel point-cloud metrics and provide a processing function that reads a LAZ/LAS
+#              and writes/updates per-tile metric rasters.
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
 
-import numpy as np
-import pandas as pd
+# General imports
+import os
 import laspy
 from typing import List, Tuple
-from dl_modules.io_utils import safe_update_raster_bands, normalize_stack, save_histograms, fill_holes
-import os
+
+# ML imports
+import numpy as np
+import pandas as pd
 import scipy.ndimage as nd
 
+# Internal imports
+from dl_modules.io_utils import safe_update_raster_bands, normalize_stack, save_histograms
 from ld_modules.las_to_file_creator import LasToFileCreator
 
 CUSTOM_NODATA = -32768
+
+# Set to add the classified layers to metrics
 CLASSIFY = False
 
-def _compute_height_cv(mean_map, std_map):
-    """Return height coefficient of variation = std / mean (nan-safe)."""
-    cv = np.zeros_like(mean_map, dtype=np.float32)
-    mask = mean_map != 0
-    cv[mask] = std_map[mask] / mean_map[mask]
-    return cv
+# Main function to compute the metrics for all tiles
+def compute_pc_metrics(laz_path: str, out_folder: str, metrics: List[str] = None, downscale: bool = True, down_scale_factor: float = 0.5, debug: bool = True):
+    """
+    Read LAZ/LAS, compute pc metrics, and save/update output raster in out_folder.
+    """
+    las = laspy.read(laz_path)
+    x, y, z = las.x, las.y, las.z
 
-def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, classification: np.ndarray,
-                       down_scale_factor: float = 0.2, downscale: bool = True,
-                       metrics: List[str] = None, debug: bool = True, options=None) -> Tuple[np.ndarray, List[str], object]:
+    if CLASSIFY:
+        classification = las.classification
+        classification = np.asarray(classification).astype(int)
+
+    basename = os.path.splitext(os.path.basename(laz_path))[0]
+    out_path = os.path.join(out_folder, basename + "_pc_metrics.tif")
+
+    if os.path.exists(out_path):
+        print(f"{out_path} already processed..")
+        #return
+
+    stack, names, transform = create_pc_stack(x, y, z, classification=classification, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics)
+    stack = normalize_stack(stack)
+
+    # Save histogram plots
+    hist_folder = os.path.join(out_folder, "histograms")
+    save_histograms(stack, names, hist_folder, basename)
+
+    if stack.shape[0] == 0:
+        if debug: print("[pc] No metrics selected")
+        return
+
+    stack = np.where(stack == np.nan, CUSTOM_NODATA, stack)
+
+    safe_update_raster_bands(out_path, stack, names, transform, crs="EPSG:25832", dtype=np.float32, debug=debug, use_gpu_interp=False)
+
+    if debug: print(f"[pc] Saved PC metrics to {out_path}")
+
+# Function to create the stack per tile.
+def create_pc_stack(x: np.ndarray, y: np.ndarray, z: np.ndarray, classification: np.ndarray,
+                    down_scale_factor: float = 0.2, downscale: bool = True,
+                    metrics: List[str] = None) -> Tuple[np.ndarray, List[str], object]:
     """
     Compute point-cloud metrics aggregated per raster cell.
     Only vegetation points (classes 3, 4, 5) are used for metric computation.
@@ -35,9 +77,11 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, classificati
         stack: (nbands, H, W)
         names: list of band names
         transform: raster transform for saving
-    metrics: list of metric names to compute. Supported:
+        metrics: list of metric names to compute. Supported:
         ['count','mean','median','std','p25','p75','p95','max','density']
+
     """
+
     if metrics is None:
         metrics = ['count', 'mean', 'std', 'p25', 'p75', 'p95', 'max']
 
@@ -56,7 +100,7 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, classificati
     )
 
     if CLASSIFY:
-        # --- Create class map for later reference ---
+        # --- Create class map for later reference. Not used since pc metrics are not interpolated. ---
         class_array = np.full((height, width), np.nan, dtype=np.float32)
         class_array[row, col] = classification
         valid_mask = np.isin(class_array, list(veg_classes))
@@ -137,39 +181,12 @@ def compute_pc_metrics(x: np.ndarray, y: np.ndarray, z: np.ndarray, classificati
 
     return stack, name_list, transform
 
-def process_point_cloud(laz_path: str, out_folder: str, metrics: List[str] = None, downscale: bool = True, down_scale_factor: float = 0.5, debug: bool = True):
-    """
-    Read LAZ/LAS, compute pc metrics, and save/update output raster in out_folder.
-    """
-    las = laspy.read(laz_path)
-    x, y, z = las.x, las.y, las.z
+# Helper method
+def _compute_height_cv(mean_map, std_map):
+    """Return height coefficient of variation = std / mean (nan-safe)."""
 
-    if CLASSIFY:
-        classification = las.classification
-        classification = np.asarray(classification).astype(int)
-
-    basename = os.path.splitext(os.path.basename(laz_path))[0]
-    out_path = os.path.join(out_folder, basename + "_pc_metrics.tif")
-
-    if os.path.exists(out_path):
-        print(f"{out_path} already processed..")
-        #return
-
-    stack, names, transform = compute_pc_metrics(x, y, z, classification=classification, down_scale_factor=down_scale_factor, downscale=downscale, metrics=metrics, debug=debug)
-    stack = normalize_stack(stack)
-
-    # Save histogram plots
-    hist_folder = os.path.join(out_folder, "histograms")
-    save_histograms(stack, names, hist_folder, basename)
-
-    if stack.shape[0] == 0:
-        if debug: print("[pc] No metrics selected")
-        return
-
-    stack = np.where(stack == np.nan, CUSTOM_NODATA, stack)
-
-    safe_update_raster_bands(out_path, stack, names, transform, crs="EPSG:25832", dtype=np.float32, debug=debug, use_gpu_interp=False)
-
-    if debug: print(f"[pc] Saved PC metrics to {out_path}")
-
+    cv = np.zeros_like(mean_map, dtype=np.float32)
+    mask = mean_map != 0
+    cv[mask] = std_map[mask] / mean_map[mask]
+    return cv
 

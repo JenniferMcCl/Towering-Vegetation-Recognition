@@ -6,6 +6,7 @@
 #
 # Created:     2025
 # Copyright:   (c) jennifer.mcclelland 2025
+# This class uses 2 algorithms to detect highest points of vegetation: Local maxima over a sliding window and Watershed.
 #
 #--------------------------------------------------------------------------------------------------------------------------------
 
@@ -20,15 +21,11 @@ import rasterio
 from shapely.geometry import Point, Polygon
 from rasterio.features import shapes
 
-from joblib import Parallel, delayed
-from itertools import product
-
 from scipy.ndimage import maximum_filter
 from skimage.morphology import disk
-from skimage.segmentation import watershed, relabel_sequential
+from skimage.segmentation import watershed
 from skimage.feature import peak_local_max
 from skimage.morphology import remove_small_objects
-from scipy.ndimage import binary_dilation, gaussian_filter
 
 from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.las_to_file_creator import LasToFileCreator
@@ -77,7 +74,7 @@ class TreeDetector:
 
         # --- Generate CHM raster ---
         _, dem_masked = LasToFileCreator.create_interp_las_save_raster_and_plot(
-            x, y, z, las.x, las.y, chm_raster_path, chm_plot_path, "nearest", False, self.rgb_nan,
+            x, y, z, las.x, las.y, chm_raster_path, chm_plot_path, "nearest", False, self.rgb_nan, 0.2, 5000
         )
 
         if not os.path.exists(mask_path):
@@ -166,10 +163,7 @@ class TreeDetector:
             markers[r, c] = i
 
         # Watershed on -CHM to grow from peaks
-        #labels = watershed(-chm, markers, mask=~np.isnan(chm))
-
-        labels = self.parallel_chm_segmentation(chm, markers, mask=~np.isnan(chm),
-                                    tile_size=512, overlap=32, n_jobs=8, mode="watershed")
+        labels = watershed(-chm, markers, mask=~np.isnan(chm))
 
         # Optional: remove very small segments
         labels = remove_small_objects(labels, min_size=2)
@@ -191,9 +185,7 @@ class TreeDetector:
 
     def detect_tree_top_by_max(self, chm, transform, output_path, footprint_radius):
         """Detect local maxima as tree tops using maximum filter and create geojsons"""
-        #tree_mask = self.get_tree_tops_max(chm)
-        tree_mask = self.parallel_chm_segmentation(chm, None, mask=~np.isnan(chm),
-                                    tile_size=512, overlap=32, n_jobs=8, mode="max_filter", footprint_radius=footprint_radius)
+        tree_mask = self._get_tree_tops_max(chm)
 
         rows, cols = np.where(tree_mask)
         geometries = []
@@ -212,124 +204,10 @@ class TreeDetector:
         print(f"Saved Max Treetops to: {output_path}")
         return gdf
 
-    def get_tree_tops_max(self, chm, footprint_radius=1):
+    # Helper methods
+    def _get_tree_tops_max(self, chm, footprint_radius=1):
         """Detect local maxima as tree tops using maximum filter"""
         footprint = disk(footprint_radius)
         local_max = maximum_filter(chm, footprint.shape, mode="nearest") == chm
         tree_mask = np.logical_and(local_max, ~np.isnan(chm))
         return tree_mask
-
-    def parallel_chm_segmentation(self,
-            chm,
-            markers=None,
-            mask=None,
-            tile_size=512,
-            overlap=32,
-            n_jobs=8,
-            mode="watershed",
-            footprint_radius=1,
-    ):
-        """
-        Parallel segmentation or treetop detection on CHM tiles.
-
-        Parameters
-        ----------
-        chm : np.ndarray
-            Canopy height model (float32 or float64).
-        markers : np.ndarray, optional
-            Marker image for watershed. Required if mode='watershed'.
-        mask : np.ndarray, optional
-            Boolean mask (default: ~np.isnan(chm)).
-        tile_size : int
-            Tile size in pixels (default: 512).
-        overlap : int
-            Overlap in pixels (default: 32).
-        n_jobs : int
-            Number of parallel workers.
-        mode : str
-            'watershed' or 'max_filter'.
-        footprint_radius : int
-            Radius for local maxima detection (used in 'max_filter' mode).
-
-        Returns
-        -------
-        np.ndarray
-            Label or boolean array depending on mode.
-            - Watershed: labeled image (int)
-            - Max filter: boolean mask of treetop pixels
-        """
-        if mask is None:
-            mask = ~np.isnan(chm)
-
-        H, W = chm.shape
-        steps_y = range(0, H, tile_size - overlap)
-        steps_x = range(0, W, tile_size - overlap)
-
-        def process_tile(y0, y1, x0, x1, label_offset):
-            chm_tile = chm[y0:y1, x0:x1]
-            mask_tile = mask[y0:y1, x0:x1]
-
-            if np.all(~mask_tile):
-                return None, (y0, y1, x0, x1), label_offset
-
-            if mode == "watershed":
-                if markers is None:
-                    raise ValueError("markers required for watershed mode")
-                markers_tile = markers[y0:y1, x0:x1]
-                labels_tile = watershed(-chm_tile, markers_tile, mask=mask_tile)
-                labels_tile, _, _ = relabel_sequential(labels_tile)
-                return labels_tile, (y0, y1, x0, x1), label_offset
-
-            elif mode == "max_filter":
-                footprint = disk(footprint_radius)
-                local_max = maximum_filter(chm_tile, footprint.shape, mode="nearest") == chm_tile
-                tree_mask = np.logical_and(local_max, mask_tile)
-                return tree_mask.astype(np.uint8), (y0, y1, x0, x1), label_offset
-
-            else:
-                raise ValueError("Invalid mode: choose 'watershed' or 'max_filter'")
-
-        results = Parallel(n_jobs=n_jobs, prefer="threads", verbose=1)(
-            delayed(process_tile)(y0, y1, x0, x1, 0)
-            for y0, x0 in product(steps_y, steps_x)
-            for y1 in [min(H, y0 + tile_size + overlap)]
-            for x1 in [min(W, x0 + tile_size + overlap)]
-        )
-
-        # Initialize output
-        if mode == "watershed":
-            output = np.zeros_like(chm, dtype=np.int32)
-            label_offset = 0
-        else:
-            output = np.zeros_like(chm, dtype=np.uint8)
-
-        for tile_result in results:
-            if tile_result is None:
-                continue
-            labels_tile, (y0, y1, x0, x1), label_offset = tile_result
-
-            if labels_tile is None:
-                continue
-
-            # Crop overlap area
-            y0c = y0 + overlap if y0 > 0 else y0
-            y1c = y1 - overlap if y1 < H else y1
-            x0c = x0 + overlap if x0 > 0 else x0
-            x1c = x1 - overlap if x1 < W else x1
-            labels_crop = labels_tile[
-                          (y0c - y0):(y1c - y0),
-                          (x0c - x0):(x1c - x0)
-                          ]
-
-            if mode == "watershed":
-                mask_crop = labels_crop > 0
-                labels_crop[mask_crop] += label_offset
-                output[y0c:y1c, x0c:x1c][mask_crop] = labels_crop[mask_crop]
-                label_offset = output.max()
-
-            else:  # max_filter
-                output[y0c:y1c, x0c:x1c] = np.logical_or(
-                    output[y0c:y1c, x0c:x1c], labels_crop
-                )
-
-        return output

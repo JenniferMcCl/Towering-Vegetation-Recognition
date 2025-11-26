@@ -47,15 +47,15 @@ VECTOR_FOLDER = f"{BASE_FOLDER}vector/"
 TRAINING_PATH = "/data/mcclelland/processed/training/"
 
 LABEL_FOLDER = f"{TRAINING_PATH}raster/"
-OUTPUT_DIR = f"/data/mcclelland/processed/models/"
+OUTPUT_DIR = f"/data/mcclelland/processed/models2/"
 NO_DATA_VALUE = -32768
 
 
 # training settings
 SEED = 42
 TRAIN_TEST_SPLIT = 0.8   # fraction of tiles used for training
-BATCH_SIZE = 4
-NUM_WORKERS = 8
+BATCH_SIZE = 8
+NUM_WORKERS = 24
 NUM_EPOCHS = 60
 LR = 1e-4
 WEIGHT_DECAY = 1e-5
@@ -519,7 +519,7 @@ class TrainerConfig:
     weight_decay: float = WEIGHT_DECAY
     num_workers: int = NUM_WORKERS
     device: torch.device = DEVICE
-    model_save_path: str = os.path.join(OUTPUT_DIR, "best_model_4.pth")
+    model_save_path: str = os.path.join(OUTPUT_DIR, "best_model.pth")
     scheduler_patience: int = 6
     scheduler_factor: float = 0.5
 
@@ -656,7 +656,7 @@ class Trainer:
             "val_losses": self.val_losses,
             "val_ious": self.val_ious,
         }
-        with open(os.path.join(OUTPUT_DIR, "metrics.json"), "w") as f:
+        with open(os.path.join(OUTPUT_DIR, "metrics_pc_vec_6.json"), "w") as f:
             json.dump(metrics, f, indent=2)
 
         # final evaluation
@@ -981,6 +981,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
                   batch_size=BATCH_SIZE, target_size=None):
 
     run_id = 0
+    tile_ids = "540_5929_560_5928_540_5929_541_5928_537_5931_538_5930_splitscenes"
 
     if run_id > 0:
 
@@ -993,17 +994,17 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
             1: {"rgb": "", "pc": ALL_PC, "vec": ALL_VEC,
                 "train": "train_patches_pc_vec_metrics.json",
                 "val": "val_patches_pc_vec_metrics.json",
-                "model": "best_model_540_5929_560_5928_pc_vec.pth"},
+                "model": f"best_md_{tile_ids}_pc_vec.pth"},
 
             2: {"rgb": ALL_RGB, "pc": "", "vec": ALL_VEC,
                 "train": "train_patches_rgb_vec_metrics.json",
                 "val": "val_patches_rgb_vec_metrics.json",
-                "model": "best_model_540_5929_560_5928_rgb_vec.pth"},
+                "model": f"best_md_{tile_ids}_rgb_vec.pth"},
 
             3: {"rgb": ALL_RGB, "pc": ALL_PC, "vec": "",
                 "train": "train_patches_rgb_pc_metrics.json",
                 "val": "val_patches_rgb_pc_metrics.json",
-                "model": "best_model_540_5929_560_5928_rgb_pc.pth"},
+                "model": f"best_md_{tile_ids}_rgb_pc.pth"},
         }
 
         # --- Load selected config ---
@@ -1029,9 +1030,9 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
         tiles = [t[:run_id] + ("",) + t[run_id:] for t in tiles]
     else:
         tiles = match_tile_paths(rgb_folder, pc_folder, vec_folder, label_folder)
-        train_path = os.path.join(OUTPUT_DIR, "train_patches_all_metrics.json")
-        val_path = os.path.join(OUTPUT_DIR, "val_patches_all_metrics.json")
-        model_name = os.path.join(OUTPUT_DIR, "best_md_540_5929_560_5928_540_5929_541_5928_all_metrics.pth")
+        train_path = os.path.join(OUTPUT_DIR, f"train_patches_{tile_ids}_all_metrics.json")
+        val_path = os.path.join(OUTPUT_DIR, f"val_patches_{tile_ids}_all_metrics.json")
+        model_name = os.path.join(OUTPUT_DIR, f"best_md_{tile_ids}_all_metrics.pth")
 
     if len(tiles) == 0:
         raise RuntimeError("No matching tiles found. Check folder contents and tile_id extraction pattern.")
@@ -1049,7 +1050,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
         train_ds, val_ds = prepare_train_val_datasets(
             tiles,
             train_test_split=TRAIN_TEST_SPLIT,
-            detect_scene_from_filename=False,  # group by "540_5929" IDs
+            detect_scene_from_filename=True,  # group by "540_5929" IDs
             target_size=(target_size, target_size),
             default_augmentations=default_augmentations,
             crop_function=crop_tile_to_patches
@@ -1074,7 +1075,7 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     val_loader = DataLoader(val_ds, batch_size=max(1, batch_size // 2), shuffle=False, num_workers=NUM_WORKERS,
                             pin_memory=True)
 
-    model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
+    #model = UNet(in_channels=in_channels, n_classes=NUM_CLASSES, base_filters=32, dropout=0.2)
 
     #state_dict = torch.load("/data/mcclelland/processed/dl_metrics/models/unet/best_model_1.pth", map_location="cpu")
     #state_dict.pop("out_conv.weight", None)
@@ -1084,11 +1085,11 @@ def build_and_run(rgb_folder, pc_folder, vec_folder, label_folder,
     # 4. Replace output layer with correct number of classes (6)
     #model.out_conv = nn.Conv2d(model.out_conv.in_channels, 6, kernel_size=1)
 
-    #model = UNet(
-   #     in_channels=in_channels,
-    #    n_classes=NUM_CLASSES,
-   #     encoder_type="resnet34"  # ← transfer learning ON
-   # )
+    model = UNet(
+        in_channels=in_channels,
+        n_classes=NUM_CLASSES,
+        encoder_type="resnet34"  # ← transfer learning ON
+    )
 
     model_save_path = os.path.join(OUTPUT_DIR, model_name)
     cfg = TrainerConfig(batch_size=batch_size, num_epochs=NUM_EPOCHS, lr=LR, weight_decay=WEIGHT_DECAY,

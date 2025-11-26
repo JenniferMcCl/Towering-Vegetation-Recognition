@@ -33,9 +33,7 @@ import torch.nn.functional as F
 from scipy.interpolate import RegularGridInterpolator, griddata
 
 # For Multithread computation
-import dask.array as da
 import dask.dataframe as dpd
-import dask_geopandas as dgpd
 from joblib import Parallel, delayed
 
 # Imports for vector and raster access and display
@@ -209,7 +207,7 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, dem_plot_path_p):
+    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, dem_plot_path_p, resolution, pixel_size):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -219,7 +217,7 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        ground_z, raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p, "nearest", True)
+        ground_z, raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p, "nearest", True, resolution, pixel_size)
 
         invalid = np.isnan(ground_z)
         print(f"Invalid ground_z points: {np.sum(invalid)}")
@@ -235,28 +233,27 @@ class LasToFileCreator:
         las.write(new_las_path)
         print(f"Saved normalized LAS file to {new_las_path}")
 
-    # Helpers for DEM and raster creation
+
+# ---------------------------------- Helpers for DEM and raster creation---------------------------
 
     @staticmethod
     def create_interp_las_save_raster_and_plot(
             x, y, z, x_las, y_las, dem_raster_path, dem_plot_path,
-            i_type="linear", interp_las=False, no_data=-9999, mask_classes=None, las_classes=None
+            i_type="linear", interp_las=False, no_data=-9999, mask_classes=None, las_classes=None, resolution = 0.2, pixel_size = 5000
     ):
         """
+        This rasterizes a las file with the given resolution and save the result as plot.
+        Optionally the raster is interpolated with the given type.
         Optionally mask points by vegetation (or other classes) before interpolation.
-
-        Parameters:
-            mask_classes: list or set of class IDs to keep (optional)
-            las_classes: array of point classes (needed if mask_classes is not None)
+        Operations are paralized.
         """
 
         start = time.time()
         print(f"Number of original points: {len(x)}")
 
-        # Hardset here since only working with this resolution.
-        # TODO: Pass as parameter if this should be generalized.
-        res = 0.2
-        nx, ny = 5000, 5000
+
+        res = resolution
+        nx, ny = pixel_size, pixel_size
 
         # --- Optional masking ---
         if mask_classes is not None and las_classes is not None:

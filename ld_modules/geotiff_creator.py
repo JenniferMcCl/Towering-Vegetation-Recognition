@@ -21,8 +21,7 @@ from scipy.ndimage import binary_closing
 import rasterio
 from rasterio import features
 import geopandas as gpd
-import io
-import psycopg2
+
 
 from ld_modules.las_to_file_creator import LasToFileCreator
 

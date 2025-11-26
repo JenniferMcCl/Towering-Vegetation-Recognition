@@ -1,24 +1,21 @@
-import argparse
-import os
-import laspy
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        test_and_execute_deep_forest
+# Purpose:
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+# This is the executable used to test and develop algorithms in user data area.
+#
+#--------------------------------------------------------------------------------------------------------------------------------
 
-import numpy as np
-import geopandas as gpd
-
-# Raster and Vector access
-import rasterio
-from shapely.geometry import Point
-
-# ML processing
-from deepforest import main
-
-# Visualization
-import matplotlib.pyplot as plt
+from pathlib import Path
 
 # Internal ld_modules
 from ld_modules.las_to_file_creator import LasToFileCreator
 from ld_modules.deep_forest_detector import DeepForestDetector
-from pathlib import Path
 
 def process_lidar_folders(original_folder, output_base_folder, input_path_test):
 
@@ -47,6 +44,8 @@ def process_lidar_folders(original_folder, output_base_folder, input_path_test):
         try:
             input_path = str(all_files[f_index])
             LasToFileCreator.las_to_rgb_geotiff(input_path, str(sample_tiff_output), downscale=True, down_scale_factor=1.0)
+
+            # Tried to match histogramm to test to get better results
             LasToFileCreator.match_geotiff_histogramm(str(sample_tiff_output), input_path_test, str(sample_tiff_output_2))
 
             detector = DeepForestDetector()

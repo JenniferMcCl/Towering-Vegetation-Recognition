@@ -1,80 +1,202 @@
-"""
-rgb_metrics.py
-Compute RGB-based texture/edge/orientation metrics and provide a processing function
-that reads an input raster, computes selected bands, optionally fills NaNs inside
-valid regions using PyTorch interpolation constrained by morphological closing,
-and saves/updates the output raster.
-"""
+#--------------------------------------------------------------------------------------------------------------------------------
+# Name:        rgb_metrics
+# Purpose:     Compute RGB-based texture/edge/orientation metrics and provide a processing function that reads an input raster, computes selected bands,
+#              optionally fills NaNs inside valid regions using PyTorch interpolation constrained by morphological closing, and saves/updates the output raster.
+#
+# Author:      jennifer.mcclelland
+#
+# Created:     2025
+# Copyright:   (c) jennifer.mcclelland 2025
+#
+#--------------------------------------------------------------------------------------------------------------------------------
 
-import numpy as np
-from skimage import filters, measure
-from scipy.ndimage import generic_filter
+
+# General imports
+import os
+import rasterio
 from typing import Dict, List, Tuple
+
+# ML imports
+import numpy as np
+from rasterio.transform import Affine
+from skimage import filters, measure
+from skimage.feature import structure_tensor
+from scipy.ndimage import generic_filter
+from scipy.ndimage import binary_erosion
+
+# Threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+# Internal imports
+from ld_modules.las_to_file_creator import LasToFileCreator
 from dl_modules.io_utils import (read_raster_bands, safe_update_raster_bands,
                                  normalize_stack, save_histograms, load_existing_stack,
                                  find_matching_mask, fill_holes)
-import rasterio
-import os
-from scipy.ndimage import binary_erosion
-from rasterio.transform import Affine
-from skimage.feature import structure_tensor
 
-from ld_modules.las_to_file_creator import LasToFileCreator
-
-from concurrent.futures import ThreadPoolExecutor, as_completed
-
-CUSTOM_NODATA = -32768
+NODATA_VALUE = -32768
 CLASSIFY = False
 
-def save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: rasterio.transform.Affine, crs: str):
+# Main method to create RGB based metrics for all tiles.
+def compute_rgb_raster_metrics(geotiff_path: str, out_folder: str, mask_folder: str, options: dict, use_gpu_interpolation=True, debug=True):
+    # Load RGB
+    arr, transform, ob = read_raster_bands(geotiff_path)
+    crs_obj, descs = ob
+
+    # remove top row (row 0) and rightmost column (last column)
+    if arr.size > 250000000:
+        arr = arr[:, 1:, :-1]
+        pixel_size_y = transform.e  # should be negative
+        transform = Affine(
+            transform.a, transform.b, transform.c,
+            transform.d, transform.e, transform.f - pixel_size_y
+        )
+        print(f"[RGB] Size adapted to {arr.size} pixels.")
+
+    if arr.shape[0] >= 3:
+        rgb = arr[:3].astype(np.float32)
+    else:
+        rgb = np.tile(arr[0:1].astype(np.float32), (3,1,1))
+
+    # Save grayscale
+    basename = os.path.splitext(os.path.basename(geotiff_path))[0]
+    gray_filename = basename + "_gray.tif"
+    gray_path = os.path.join(out_folder, "gray", gray_filename)
+    os.makedirs(os.path.dirname(gray_path), exist_ok=True)
+    gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
+
+    if CLASSIFY:
+        # Find mask
+        mask_path = find_matching_mask(geotiff_path, mask_folder)
+        with rasterio.open(mask_path) as src:
+            mask_arr = src.read(1).astype(bool)  # True for vegetation pixels
+        if debug:
+            print(f"[rgb] Mask loaded: {mask_path}, shape={mask_arr.shape}")
+
+        mask_arr = binary_erosion(mask_arr, structure=np.ones((3,3)))
+
+        # Apply mask to grayscale
+        gray_array = np.where(mask_arr, gray_array, np.nan)
+
+    # --- Preserve original band descriptors ---
+    index_bands = []
+    if arr.shape[0] > 3:
+        for i in range(3, arr.shape[0]):
+            band_name = descs[i] if i < len(descs) else f"aux_band_{i}"
+            index_bands.append((band_name, arr[i].astype(np.float32)))
+
+    # Create metric stack
+    basename = os.path.splitext(os.path.basename(geotiff_path))[0]
+    out_path = os.path.join(out_folder, basename + "_rgb_metrics.tif")
+
+    if os.path.exists(out_path):
+        print(f"[rgb] Metrics already exist for {geotiff_path} at {out_path}")
+        stack, names = load_existing_stack(out_path)
+    else:
+        stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
+        stack = normalize_stack(stack)
+
+    # Save histogram plots.
+    # TODO: check this for BUG.
+    hist_folder = os.path.join(out_folder, "histograms")
+    save_histograms(stack, names, hist_folder, basename)
+
+    if stack.shape[0] == 0:
+        if debug:
+            print(f"[rgb] No metrics requested for {geotiff_path}")
+        return
+
+    # Optionally: perform interpolation of NaNs inside closed regions (fill holes)
+    if use_gpu_interpolation:
+        if debug:
+            print("[rgb] Applying PyTorch interpolation within closed valid areas")
+
+        stack = fill_holes(stack)
+
+    # Save stack to out_folder
+    safe_update_raster_bands(out_path, stack, names, transform, crs_obj, dtype=np.float32, debug=debug)
+    if debug: print(f"[rgb] Saved metrics to {out_path}")
+
+# Main method to create stack.
+def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: list[Tuple], options: Dict) -> Tuple[np.ndarray, List[str]]:
     """
-    Saves the grayscale array to GeoTIFF, including CRS, NaN value handling, and appropriate band name.
+    Creates a metric stack for Sobel, Local Std, etc. based on the options provided.
+    Metrics are computed in parallel threads.
     """
+    bands = []
+    names = []
+    H, W = rgb_arr.shape[1], rgb_arr.shape[2]
 
-    gray_array = np.where(gray_array == CUSTOM_NODATA, np.nan, gray_array)
-    gray_array = LasToFileCreator.interpolate_nans_ground_values(gray_array, 5)
+    def _structure_tensor_orient():
+        return compute_structure_tensor_orientation(gray_arr)[np.newaxis, ...], 'structure_tensor_orient'
 
-    nan_count = np.isnan(gray_array).sum()
-    print(f"[gray] Remaining NaNs after interpolation: {nan_count}")
+    def _bounding_box_elongation():
+        return compute_bounding_box_elongation(gray_arr, threshold=options.get('cc_threshold', 0.2),
+                                               min_size=options.get('cc_min_size', 3))[
+            np.newaxis, ...], 'bbox_elongation'
 
-    gray_array = np.where(np.isnan(gray_array), CUSTOM_NODATA, gray_array)
+    def _local_variance():
+        w = options.get('local_std_window', 5)
+        return compute_local_variance(gray_arr, window_size=w)[np.newaxis, ...], f'local_variance_{w}'
 
-    with rasterio.open(
-            output_name,
-            'w',
-            driver='GTiff',
-            height=gray_array.shape[0],
-            width=gray_array.shape[1],
-            count=1,
-            dtype=gray_array.dtype,
-            crs=crs,
-            transform=transform,
-            nodata=CUSTOM_NODATA
-    ) as dst:
-        dst.write(gray_array, 1)  # write band 1
-        dst.update_tags(1, description="Grayscale (normalized)")
+    def _sobel_mag():
+        print("[rgb] Computing Sobel magnitude")
+        return compute_sobel_magnitude(rgb_arr, gray_arr)[np.newaxis, ...], 'sobel_mag'
 
-    print(f"Grayscale saved to: {output_name}")
-    return output_name
+    def _sobel_dir():
+        print("[rgb] Computing Sobel direction")
+        return compute_sobel_direction(rgb_arr, gray_arr)[np.newaxis, ...], 'sobel_dir'
 
-def _to_gray(rgb: np.ndarray, gray_path: str, transform: rasterio.transform.Affine, crs: str) -> np.ndarray:
-    """
-    Converts RGB to grayscale, saves to a GeoTIFF if not already done, and returns the grayscale array.
-    """
-    if os.path.exists(gray_path):
-        with rasterio.open(gray_path) as src:
-            return src.read(1)  # Return the already saved grayscale
+    def _local_std():
+        w = options.get('local_std_window', 5)
+        print(f"[rgb] Computing local std window={w}")
+        return compute_local_std(gray_arr, window_size=w)[np.newaxis, ...], f'local_std_{w}'
 
-    r = rgb[0].astype(np.float32)
-    g = rgb[1].astype(np.float32)
-    b = rgb[2].astype(np.float32)
-    gray = 0.2989 * r + 0.5870 * g + 0.1140 * b
-    gray = (gray - gray.min()) / (gray.max() - gray.min() + 1e-9)
+    def _cc_shape():
+        thr = options.get('cc_threshold', 0.2)
+        ms, mr = compute_cc_size_roundness(gray_arr, threshold=thr, min_size=options.get('cc_min_size', 5))
+        return [(ms[np.newaxis, ...], 'cc_size'), (mr[np.newaxis, ...], 'cc_roundness')]
 
-    # Save grayscale to GeoTIFF
-    path = save_gray_as_geotiff(gray, gray_path, transform, crs)
-    return gray
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        future_map = {}
+        if options.get('sobel', True):
+            future_map[executor.submit(_sobel_mag)] = 'sobel_mag'
+        if options.get('sobel_dir', True):
+            future_map[executor.submit(_sobel_dir)] = 'sobel_dir'
+        if options.get('local_std', True):
+            future_map[executor.submit(_local_std)] = 'local_std'
+        if options.get('cc_shape', True):
+            future_map[executor.submit(_cc_shape)] = 'cc_shape'
+        if options.get('structure_tensor', True):
+            future_map[executor.submit(_structure_tensor_orient)] = 'structure_tensor'
+        if options.get('bbox_elongation', True):
+            future_map[executor.submit(_bounding_box_elongation)] = 'bbox_elongation'
+        if options.get('local_variance', True):
+            future_map[executor.submit(_local_variance)] = 'local_variance'
 
+        for future in as_completed(future_map):
+            result = future.result()
+            # cc_shape returns a list of tuples
+            if isinstance(result, list):
+                for arr_band, name in result:
+                    bands.append(arr_band)
+                    names.append(name)
+            else:
+                arr_band, name = result
+                bands.append(arr_band)
+                names.append(name)
+
+    # Add any index bands
+    for band_name, band_arr in index_bands:
+        bands.append(band_arr[np.newaxis, ...])
+        names.append(band_name)
+
+    if len(bands) == 0:
+        return np.zeros((0, H, W), dtype=np.float32), []
+
+    stack = np.vstack(bands)
+    return stack.astype(np.float32), names
+
+# Methods to calculated individual metrics.
 def compute_structure_tensor_orientation(gray_arr: np.ndarray) -> np.ndarray:
     """
     Computes dominant orientation from the structure tensor.
@@ -194,157 +316,52 @@ def create_metric_stack_seq(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_ban
     stack = np.vstack(bands)
     return stack.astype(np.float32), names
 
-def create_metric_stack(rgb_arr: np.ndarray, gray_arr: np.ndarray, index_bands: list[Tuple], options: Dict) -> Tuple[np.ndarray, List[str]]:
+# Helper methods to save grayscale geotiffs
+def _save_gray_as_geotiff(gray_array: np.ndarray, output_name: str, transform: rasterio.transform.Affine, crs: str):
     """
-    Creates a metric stack for Sobel, Local Std, etc. based on the options provided.
-    Metrics are computed in parallel threads.
+    Saves the grayscale array to GeoTIFF, including CRS, NaN value handling, and appropriate band name.
     """
-    bands = []
-    names = []
-    H, W = rgb_arr.shape[1], rgb_arr.shape[2]
 
-    def _structure_tensor_orient():
-        return compute_structure_tensor_orientation(gray_arr)[np.newaxis, ...], 'structure_tensor_orient'
+    gray_array = np.where(gray_array == NODATA_VALUE, np.nan, gray_array)
+    gray_array = LasToFileCreator.interpolate_nans_ground_values(gray_array, 5)
 
-    def _bounding_box_elongation():
-        return compute_bounding_box_elongation(gray_arr, threshold=options.get('cc_threshold', 0.2),
-                                               min_size=options.get('cc_min_size', 3))[
-            np.newaxis, ...], 'bbox_elongation'
+    nan_count = np.isnan(gray_array).sum()
+    print(f"[gray] Remaining NaNs after interpolation: {nan_count}")
 
-    def _local_variance():
-        w = options.get('local_std_window', 5)
-        return compute_local_variance(gray_arr, window_size=w)[np.newaxis, ...], f'local_variance_{w}'
+    gray_array = np.where(np.isnan(gray_array), NODATA_VALUE, gray_array)
 
-    def _sobel_mag():
-        print("[rgb] Computing Sobel magnitude")
-        return compute_sobel_magnitude(rgb_arr, gray_arr)[np.newaxis, ...], 'sobel_mag'
+    with rasterio.open(
+            output_name,
+            'w',
+            driver='GTiff',
+            height=gray_array.shape[0],
+            width=gray_array.shape[1],
+            count=1,
+            dtype=gray_array.dtype,
+            crs=crs,
+            transform=transform,
+            nodata=NODATA_VALUE
+    ) as dst:
+        dst.write(gray_array, 1)  # write band 1
+        dst.update_tags(1, description="Grayscale (normalized)")
 
-    def _sobel_dir():
-        print("[rgb] Computing Sobel direction")
-        return compute_sobel_direction(rgb_arr, gray_arr)[np.newaxis, ...], 'sobel_dir'
+    print(f"Grayscale saved to: {output_name}")
+    return output_name
 
-    def _local_std():
-        w = options.get('local_std_window', 5)
-        print(f"[rgb] Computing local std window={w}")
-        return compute_local_std(gray_arr, window_size=w)[np.newaxis, ...], f'local_std_{w}'
+def _to_gray(rgb: np.ndarray, gray_path: str, transform: rasterio.transform.Affine, crs: str) -> np.ndarray:
+    """
+    Converts RGB to grayscale, saves to a GeoTIFF if not already done, and returns the grayscale array.
+    """
+    if os.path.exists(gray_path):
+        with rasterio.open(gray_path) as src:
+            return src.read(1)  # Return the already saved grayscale
 
-    def _cc_shape():
-        thr = options.get('cc_threshold', 0.2)
-        ms, mr = compute_cc_size_roundness(gray_arr, threshold=thr, min_size=options.get('cc_min_size', 5))
-        return [(ms[np.newaxis, ...], 'cc_size'), (mr[np.newaxis, ...], 'cc_roundness')]
+    r = rgb[0].astype(np.float32)
+    g = rgb[1].astype(np.float32)
+    b = rgb[2].astype(np.float32)
+    gray = 0.2989 * r + 0.5870 * g + 0.1140 * b
+    gray = (gray - gray.min()) / (gray.max() - gray.min() + 1e-9)
 
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        future_map = {}
-        if options.get('sobel', True):
-            future_map[executor.submit(_sobel_mag)] = 'sobel_mag'
-        if options.get('sobel_dir', True):
-            future_map[executor.submit(_sobel_dir)] = 'sobel_dir'
-        if options.get('local_std', True):
-            future_map[executor.submit(_local_std)] = 'local_std'
-        if options.get('cc_shape', True):
-            future_map[executor.submit(_cc_shape)] = 'cc_shape'
-        if options.get('structure_tensor', True):
-            future_map[executor.submit(_structure_tensor_orient)] = 'structure_tensor'
-        if options.get('bbox_elongation', True):
-            future_map[executor.submit(_bounding_box_elongation)] = 'bbox_elongation'
-        if options.get('local_variance', True):
-            future_map[executor.submit(_local_variance)] = 'local_variance'
-
-        for future in as_completed(future_map):
-            result = future.result()
-            # cc_shape returns a list of tuples
-            if isinstance(result, list):
-                for arr_band, name in result:
-                    bands.append(arr_band)
-                    names.append(name)
-            else:
-                arr_band, name = result
-                bands.append(arr_band)
-                names.append(name)
-
-    # Add any index bands
-    for band_name, band_arr in index_bands:
-        bands.append(band_arr[np.newaxis, ...])
-        names.append(band_name)
-
-    if len(bands) == 0:
-        return np.zeros((0, H, W), dtype=np.float32), []
-
-    stack = np.vstack(bands)
-    return stack.astype(np.float32), names
-
-def process_rgb_raster(geotiff_path: str, out_folder: str, mask_folder: str, options: dict, use_gpu_interpolation=True, debug=True):
-    # Load RGB
-    arr, transform, ob = read_raster_bands(geotiff_path)
-    crs_obj, descs = ob
-
-    # remove top row (row 0) and rightmost column (last column)
-    if arr.size > 250000000:
-        arr = arr[:, 1:, :-1]
-        pixel_size_y = transform.e  # should be negative
-        transform = Affine(
-            transform.a, transform.b, transform.c,
-            transform.d, transform.e, transform.f - pixel_size_y
-        )
-        print(f"[RGB] Size adapted to {arr.size} pixels.")
-
-    if arr.shape[0] >= 3:
-        rgb = arr[:3].astype(np.float32)
-    else:
-        rgb = np.tile(arr[0:1].astype(np.float32), (3,1,1))
-
-    # Save grayscale
-    basename = os.path.splitext(os.path.basename(geotiff_path))[0]
-    gray_filename = basename + "_gray.tif"
-    gray_path = os.path.join(out_folder, "gray", gray_filename)
-    os.makedirs(os.path.dirname(gray_path), exist_ok=True)
-    gray_array = _to_gray(rgb, gray_path, transform, crs_obj)
-
-    if CLASSIFY:
-        # Find mask
-        mask_path = find_matching_mask(geotiff_path, mask_folder)
-        with rasterio.open(mask_path) as src:
-            mask_arr = src.read(1).astype(bool)  # True for vegetation pixels
-        if debug:
-            print(f"[rgb] Mask loaded: {mask_path}, shape={mask_arr.shape}")
-
-        mask_arr = binary_erosion(mask_arr, structure=np.ones((3,3)))
-
-        # Apply mask to grayscale
-        gray_array = np.where(mask_arr, gray_array, np.nan)
-
-    # --- Preserve original band descriptors ---
-    index_bands = []
-    if arr.shape[0] > 3:
-        for i in range(3, arr.shape[0]):
-            band_name = descs[i] if i < len(descs) else f"aux_band_{i}"
-            index_bands.append((band_name, arr[i].astype(np.float32)))
-
-    # Create metric stack
-    basename = os.path.splitext(os.path.basename(geotiff_path))[0]
-    out_path = os.path.join(out_folder, basename + "_rgb_metrics.tif")
-    if os.path.exists(out_path):
-        print(f"[rgb] Metrics already exist for {geotiff_path} at {out_path}")
-        stack, names = load_existing_stack(out_path)
-        return
-    else:
-        stack, names = create_metric_stack(rgb, gray_array, index_bands, options)
-        stack = normalize_stack(stack)
-
-    # Save histogram plots
-    hist_folder = os.path.join(out_folder, "histograms")
-    save_histograms(stack, names, hist_folder, basename)
-
-    if stack.shape[0] == 0:
-        if debug:
-            print(f"[rgb] No metrics requested for {geotiff_path}")
-        return
-
-    # Optionally: perform interpolation of NaNs inside closed regions (fill holes)
-    if use_gpu_interpolation:
-        if debug: print("[rgb] Applying PyTorch interpolation within closed valid areas")
-        stack = fill_holes(stack)
-
-    # Save stack to out_folder
-    safe_update_raster_bands(out_path, stack, names, transform, crs_obj, dtype=np.float32, debug=debug)
-    if debug: print(f"[rgb] Saved metrics to {out_path}")
+    # Save grayscale to GeoTIFF
+    path = _save_gray_as_geotiff(gray, gray_path, transform, crs)
+    return gray
