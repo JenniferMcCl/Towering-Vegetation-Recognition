@@ -25,6 +25,7 @@ import pandas as pd
 import geopandas as gpd
 import geojson
 import laspy
+from typing import Tuple
 
 # For interpolation
 import torch
@@ -32,9 +33,7 @@ import torch.nn.functional as F
 from scipy.interpolate import RegularGridInterpolator, griddata
 
 # For Multithread computation
-import dask.array as da
 import dask.dataframe as dpd
-import dask_geopandas as dgpd
 from joblib import Parallel, delayed
 
 # Imports for vector and raster access and display
@@ -208,7 +207,7 @@ class LasToFileCreator:
         print(f"Saved GeoTIFF to {output_tiff_path}")
 
     @staticmethod
-    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, dem_plot_path_p):
+    def create_norm_las_and_interp_dem_img(old_las_path, new_las_path, dem_plot_path, dem_plot_path_p, resolution, pixel_size):
         """
         Generates a normalized LAS file (ground height subtracted).
         Interpolates between ground points (class 2).
@@ -218,7 +217,7 @@ class LasToFileCreator:
         ground_mask = las.classification == 2
         x, y, z = las.x[ground_mask], las.y[ground_mask], las.z[ground_mask]
 
-        ground_z, raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p, "nearest", True)
+        ground_z, raster = LasToFileCreator.create_interp_las_save_raster_and_plot(x, y, z, las.x, las.y, dem_plot_path, dem_plot_path_p, "nearest", True, resolution, pixel_size)
 
         invalid = np.isnan(ground_z)
         print(f"Invalid ground_z points: {np.sum(invalid)}")
@@ -234,45 +233,66 @@ class LasToFileCreator:
         las.write(new_las_path)
         print(f"Saved normalized LAS file to {new_las_path}")
 
-    # Helpers for DEM and raster creation
+
+# ---------------------------------- Helpers for DEM and raster creation---------------------------
+
     @staticmethod
-    def create_interp_las_save_raster_and_plot(x, y, z, x_las, y_las, dem_raster_path, dem_plot_path, i_type="linear", interp_las= False):
+    def create_interp_las_save_raster_and_plot(
+            x, y, z, x_las, y_las, dem_raster_path, dem_plot_path,
+            i_type="linear", interp_las=False, no_data=-9999, mask_classes=None, las_classes=None, resolution = 0.2, pixel_size = 5000
+    ):
+        """
+        This rasterizes a las file with the given resolution and save the result as plot.
+        Optionally the raster is interpolated with the given type.
+        Optionally mask points by vegetation (or other classes) before interpolation.
+        Operations are paralized.
+        """
 
         start = time.time()
-        print(f"Number of ground points: {len(x)}")
+        print(f"Number of original points: {len(x)}")
 
+
+        res = resolution
+        nx, ny = pixel_size, pixel_size
+
+        # --- Optional masking ---
+        if mask_classes is not None and las_classes is not None:
+            mask = np.isin(las_classes, mask_classes) & (z >= 0)
+            x = x[mask]
+            y = y[mask]
+            z = z[mask]
+            print(f"After masking, {len(x)} points remain")
+
+        # --- Prepare DataFrame for max z per cell ---
         pdf = pd.DataFrame({
-            "x": np.asarray(x).astype(float),  # your LiDAR point coordinates
+            "x": np.asarray(x).astype(float),
             "y": np.asarray(y).astype(float),
             "z": np.asarray(z).astype(float)
         })
 
         pdf = pdf.dropna(subset=["z"])
 
-        # Define your grid resolution
-        res = 0.2  # meters per pixel, for example
+        # Compute integer row/col indices for raster
+        x_min_full, x_max_full = x_las.min(), x_las.max()
+        y_min_full, y_max_full = y_las.min(), y_las.max()
 
-        # Compute integer row/col indices
-        pdf["col"] = ((pdf["x"] - pdf["x"].min()) / res).astype(int)
-        pdf["row"] = ((pdf["y"].max() - pdf["y"]) / res).astype(int)  # invert y for image convention
+        pdf["col"] = ((pdf["x"] - x_min_full) / res).astype(int)
+        pdf["row"] = ((y_max_full - pdf["y"]) / res).astype(int)  # invert y
 
-        # Keep only the highest z per pixel
+        # Keep highest z per cell
         z_max = pdf.sort_values("z").drop_duplicates(subset=["row", "col"], keep="last")
-
-        # Convert back to x, y, z arrays
-        x_unique = pdf["x"].min() + z_max["col"].values * res
-        y_unique = pdf["y"].max() - z_max["row"].values * res
+        x_unique = x_min_full + z_max["col"].values * res
+        y_unique = y_max_full - z_max["row"].values * res
         z_unique = z_max["z"].values
 
         print(f"Reduced to {len(z_unique)} pixels with max z per cell")
 
-        # Create interpolation grid
-        ny, nx = 5000, 5000  # adjust if you want
-        x_lin = np.linspace(x.min(), x.max(), nx)
-        y_lin = np.linspace(y.min(), y.max(), ny)
+        # --- Create fixed interpolation grid over full LAS extent ---
+        x_lin = np.linspace(x_min_full, x_max_full, nx)
+        y_lin = np.linspace(y_min_full, y_max_full, ny)
         grid_x, grid_y = np.meshgrid(x_lin, y_lin)
 
-        # Interpolate missing pixels (in chunks)
+        # --- Interpolate in chunks ---
         n_jobs = 24
         n_chunks = 8
         rows = np.linspace(0, grid_x.shape[0], n_chunks + 1, dtype=int)
@@ -285,25 +305,33 @@ class LasToFileCreator:
             for i in range(n_chunks)
         )
 
-        # Stack results back into full DEM
         dem_parallel = np.vstack(results)
+
+        # --- Fill empty pixels with nodata_value ---
+        dem_parallel = np.where(np.isnan(dem_parallel), no_data, dem_parallel)
 
         end = time.time()
         print(f"Time taken for interpolation: {end - start:.2f} seconds")
 
-        print(f"Saving DEM raster to {dem_raster_path}")
-        dem_raster = dem_parallel[::-1, :]
-        LasToFileCreator.save_as_raster(dem_raster, x, y, dem_raster_path)
-        print(f"Saving DEM plot to {dem_plot_path}")
-        LasToFileCreator.save_as_plot(dem_parallel, x, y, dem_plot_path)
+        # --- Save raster and plot ---
+        dem_raster = dem_parallel[::-1, :]  # flip y for image convention
 
+        if not os.path.exists(dem_raster_path):
+            print(f"Saving DEM raster to {dem_raster_path}")
+            LasToFileCreator.save_as_raster(dem_raster, x_las, y_las, dem_raster_path)
+
+        if not os.path.exists(dem_plot_path):
+            print(f"Saving DEM plot to {dem_plot_path}")
+            LasToFileCreator.save_as_plot(dem_parallel, x_las, y_las, dem_plot_path)
+
+        # --- Optional interpolation back to LAS points ---
         if interp_las:
             interp = RegularGridInterpolator((y_lin, x_lin), dem_parallel,
                                              bounds_error=False, fill_value=np.nan)
-
             coords_xy = np.vstack((y_las, x_las)).T
             ground_z = interp(coords_xy)
-            print(f"Ground_z stats: min={np.nanmin(ground_z)}, max={np.nanmax(ground_z)}, nans={np.sum(np.isnan(ground_z))}")
+            print(
+                f"Ground_z stats: min={np.nanmin(ground_z)}, max={np.nanmax(ground_z)}, nans={np.sum(np.isnan(ground_z))}")
             return ground_z, dem_raster
         else:
             return None, dem_raster
@@ -328,6 +356,7 @@ class LasToFileCreator:
             dst.write(dem_scaled_m, 1)
 
         print(f"Raster saved to {dem_raster_path}")
+        return transform
 
     @staticmethod
     def save_as_plot(dem_scaled_cm, x, y, dem_plot_path):
@@ -344,23 +373,38 @@ class LasToFileCreator:
         plt.close(fig)
 
     @staticmethod
-    def interpolate_nans_ground_values(arr):
+    def interpolate_nans_ground_values(arr, window_size=3):
         """
-        Fills NaNs in a 2D array using 3×3 mean filter (PyTorch GPU accelerated).
+        Fills NaNs in a 2D array using NxN mean filter (PyTorch GPU accelerated).
+        Debug prints remaining NaNs before/after.
         """
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         t = torch.tensor(arr, dtype=torch.float32, device=device)
-        mask = ~torch.isnan(t)
 
+        # Debug before
+        n_before = torch.isnan(t).sum().item()
+        print(f"[DEBUG] NaNs before interpolation: {n_before}")
+
+        mask = ~torch.isnan(t)
         t_filled = torch.nan_to_num(t, nan=0.0)
         mask_f = mask.float()
 
-        kernel = torch.ones((1, 1, 3, 3), device=device)
-        t_sum = F.conv2d(t_filled.unsqueeze(0).unsqueeze(0), kernel, padding=1)
-        m_sum = F.conv2d(mask_f.unsqueeze(0).unsqueeze(0), kernel, padding=1)
+        # dynamically correct padding for arbitrary window_size
+        padding = window_size // 2
+
+        kernel = torch.ones((1, 1, window_size, window_size), device=device)
+        t_sum = F.conv2d(t_filled.unsqueeze(0).unsqueeze(0), kernel, padding=padding)
+        m_sum = F.conv2d(mask_f.unsqueeze(0).unsqueeze(0), kernel, padding=padding)
 
         filled = torch.where(mask, t, t_sum / torch.clamp(m_sum, min=1))
-        return filled.squeeze().cpu().numpy()
+
+        result = filled.squeeze().cpu().numpy()
+
+        # Debug after
+        n_after = np.isnan(result).sum()
+        print(f"[DEBUG] NaNs after interpolation:  {n_after}")
+
+        return result
 
     @staticmethod
     def interp_chunk(i_start, i_end, grid_x, grid_y, x, y, z, i_type="linear"):
@@ -377,7 +421,16 @@ class LasToFileCreator:
         return dem_chunk
 
     @staticmethod
-    def get_raster_and_shifted(x, y, down_scale_factor=0.5, downscale=True):
+    def get_raster_and_shifted(x: np.ndarray, y: np.ndarray, down_scale_factor: float = 0.5, downscale: bool = True
+                               ) -> Tuple[int, int, np.ndarray, np.ndarray, np.ndarray, np.ndarray, rasterio.Affine]:
+        """
+        Create pixel indices for given coordinates using the same logic as in your original helper.
+
+        Returns:
+            width, height, col, row, x_shifted, y_shifted, transform
+        """
+        x = np.asarray(x)
+        y = np.asarray(y)
         x_shifted = x - x.min()
         y_shifted = y - y.min()
         pixel_size = 1.0 * down_scale_factor if downscale else 1.0
@@ -385,7 +438,7 @@ class LasToFileCreator:
         width = int(np.ceil(x_shifted.max() / pixel_size))
         height = int(np.ceil(y_shifted.max() / pixel_size))
 
-        print(f"Output image: {width} x {height} pixels (pixel size: {pixel_size} m)")
+        print(f"[io] Output image: {width} x {height} pixels (pixel size: {pixel_size} m)")
 
         # Convert coordinates to pixel indices
         col = np.floor(x_shifted / pixel_size).astype(int)

@@ -7,32 +7,32 @@
 # Created:     2025
 # Copyright:   (c) jennifer.mcclelland 2025
 #
+#Point cloud operations for visualization, classification coloring, and GeoJSON/LAS conversion using LiDAR point clouds.
+#
 #--------------------------------------------------------------------------------------------------------------------------------
+
 import datetime
+import os
 
 import numpy as np
 import geopandas as gpd
 import geojson
 import laspy
 
-from shapely.geometry import Point, Polygon
-from scipy.spatial import ConvexHull
+import open3d as o3d
+from PIL import Image, ImageEnhance
+
+from shapely.geometry import Point, MultiPoint
 from sklearn.neighbors import NearestNeighbors
 from sklearn.cluster import DBSCAN
 
 import matplotlib.pyplot as plt
 
-import os
+# TODO: Fix driver Error, This does not solve.
 os.environ["OPEN3D_CPU_RENDERING"] = "true"
 os.environ["DISPLAY"] = ""
-import open3d as o3d
-from PIL import Image, ImageEnhance
 
 class PointCloudOps:
-    """
-    Point cloud operations for visualization, classification coloring,
-    and GeoJSON/LAS conversion using LiDAR point clouds.
-    """
 
     DEFAULT_CLASS_COLOR_MAP = {
         0: (200, 200, 255),  # Power lines
@@ -47,6 +47,146 @@ class PointCloudOps:
         9: (255, 255, 0),    # Bridges/Other
     }
 
+    DEFAULT_CLASS_COLOR_MAP_2 = {
+        2: (150, 150, 150),  # Ground
+        3: (0, 255, 0),  # Low vegetation
+        4: (0, 128, 0),  # Medium vegetation
+        5: (0, 64, 0),  # High vegetation
+    }
+
+    # Important methods to create vector layers of classifications
+    @staticmethod
+    def classify_and_color(las_path, output_type, output_path):
+        start_time = datetime.datetime.now()
+
+        las = laspy.read(las_path)
+        if not hasattr(las, 'classification'):
+            raise ValueError("LAS file has no 'classification' field.")
+
+        classes = las.classification.astype(np.uint8)
+
+        # Vectorized color mapping
+        max_class = int(classes.max()) + 1
+        lut = np.zeros((max_class, 3), dtype=np.uint16)
+        for cls_id, rgb in PointCloudOps.DEFAULT_CLASS_COLOR_MAP.items():
+            if cls_id < max_class:
+                lut[cls_id] = rgb
+
+        colors = lut[classes]
+
+        # Assign color once
+        if output_type in ['laz', 'all']:
+            # Build lookup table (for all possible 0–255 class values)
+            lut = np.full((256, 3), (255, 255, 255), dtype=np.uint16)
+            for k, v in PointCloudOps.DEFAULT_CLASS_COLOR_MAP.items():
+                lut[k] = np.array(v, dtype=np.uint16)
+
+            # Apply in one step
+            colors = lut[las.classification]
+            colors = (colors * 256).astype(np.uint16)
+
+            las.red, las.green, las.blue = colors[:, 0], colors[:, 1], colors[:, 2]
+            las.write(output_path + ".laz")
+            print(f"Colored LAS file written to {output_path}.laz")
+
+        # Pass LAS object directly to avoid reread
+        if output_type in ['geojson', 'all']:
+            PointCloudOps._create_geojson_from_las_with_dbscan(
+                las,
+                output_geojson_path=output_path + ".geojson"
+            )
+            print(f"GeoJSON file written to {output_path}.geojson")
+
+        if output_type not in ['geojson', 'laz', 'all']:
+            raise ValueError("output_type must be 'geojson', 'laz' or 'all'")
+
+        elapsed = datetime.datetime.now() - start_time
+        print(f"Processing time: {elapsed.total_seconds():.2f} seconds")
+
+    @staticmethod
+    def _create_geojson_from_las_with_dbscan(las, eps=1.0, min_samples=25,
+                                             class_color_map=None, output_geojson_path=None):
+        if class_color_map is None:
+            class_color_map = PointCloudOps.DEFAULT_CLASS_COLOR_MAP
+
+        points = np.column_stack((las.x, las.y, las.z))
+        classifications = las.classification
+        unique_classes = np.unique(classifications)
+
+        features = []
+
+        for class_id in unique_classes:
+            mask = classifications == class_id
+            class_points = points[mask]
+            if len(class_points) < min_samples:
+                continue
+
+            # 2D clustering only (massive speedup)
+            #db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points[:, :2])
+            db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points)
+            labels = db.labels_
+
+            for cluster_id in np.unique(labels):
+                if cluster_id == -1:
+                    continue
+
+                cluster_points = class_points[labels == cluster_id]
+                if len(cluster_points) < 3:
+                    continue
+
+                # Fast convex hull
+                hull_geom = MultiPoint(cluster_points[:, :2]).convex_hull
+                z_min = float(cluster_points[:, 2].min())
+                z_max = float(cluster_points[:, 2].max())
+                z_mean = float(cluster_points[:, 2].mean())
+                z_range = z_max - z_min
+
+                color = class_color_map.get(int(class_id), (255, 255, 255))
+                feature = geojson.Feature(
+                    geometry=hull_geom,
+                    properties={
+                        "class_id": int(class_id),
+                        "cluster_id": int(cluster_id),
+                        "point_count": int(len(cluster_points)),
+                        "z_min": z_min,
+                        "z_max": z_max,
+                        "z_mean": z_mean,
+                        "z_range": z_range,
+                        "color_r": int(color[0]),
+                        "color_g": int(color[1]),
+                        "color_b": int(color[2]),
+                    }
+                )
+                features.append(feature)
+
+        feature_collection = geojson.FeatureCollection(features)
+        feature_collection["crs"] = {
+            "type": "name",
+            "properties": {"name": "urn:ogc:def:crs:EPSG::25832"}
+        }
+
+        if output_geojson_path:
+            with open(output_geojson_path, 'w') as f:
+                geojson.dump(feature_collection, f)
+
+        return feature_collection
+
+#-------------------- Methods using Open 3D to render, plot and save point clouds-----------------
+
+    @staticmethod
+    def view_test_pointcloud():
+        """
+        Load and visualize a sample point cloud using Open3D.
+        """
+        sample_ply_data = o3d.data.PLYPointCloud()
+        pcd = o3d.io.read_point_cloud(sample_ply_data.path)
+
+        o3d.visualization.draw_geometries([pcd],
+                                          zoom=0.3412,
+                                          front=[0.4257, -0.2125, -0.8795],
+                                          lookat=[2.6172, 2.0475, 1.532],
+                                          up=[-0.0694, -0.9768, 0.2024])
+
     @staticmethod
     def render_pointcloud_matplotlib(points, colors, output_path):
         fig = plt.figure(figsize=(8, 6))
@@ -57,13 +197,13 @@ class PointCloudOps:
         plt.savefig(output_path, bbox_inches="tight", pad_inches=0)
         plt.close(fig)
 
-    # This is to render pointclouds with open3d
     @staticmethod
-    def render_pointcloud(input_path, output_path):
+    def render_pointcloud(input_path, output_path, render_to_plot=True):
 
-        """Return inline HTML or display rendered laz or las file as plot for PC from given path.
-        Inline HTML Link must be pasted in new browser tab to load PC image.
-        Rendering takes a while since PC are very high resolution."""
+        """
+        This is to render pointclouds with open3d.
+        Rendering takes a while since PC are very high resolution.
+        """
 
         # Load point cloud
         pcd = o3d.geometry.PointCloud()  # or .las converted to ply
@@ -81,82 +221,20 @@ class PointCloudOps:
             print("LAS file contains no RGB information. Assigning default gray.")
             colors_scaled = np.ones_like(points) * 0.5
 
-        PointCloudOps.render_pointcloud_matplotlib(points, colors_scaled, output_path)
+        if render_to_plot:
+            PointCloudOps.render_pointcloud_matplotlib(points, colors_scaled, output_path)
+        else:
+            pcd.points = o3d.utility.Vector3dVector(points)
+            pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
+            img = PointCloudOps._render_pointcloud_to_image(pcd)
 
-        #pcd.points = o3d.utility.Vector3dVector(points)
-        #pcd.colors = o3d.utility.Vector3dVector(colors_scaled)
-        #img = PointCloudOps._render_pointcloud_to_image(pcd)
-
-        # Convert to NumPy and plot using matplotlib
-        #np_img = np.asarray(img)
-        #fig, ax = plt.subplots()
-        #ax.axis('off')
-        #ax.imshow(np_img)
-        #plt.savefig(output_path, format='png', bbox_inches='tight', pad_inches=0)
-        #plt.close(fig)
-
-    @staticmethod
-    def _render_pointcloud_to_image(pcd, width=1920, height=1080, background=[0, 0, 0, 1], factor=0.5):
-
-        # Create renderer
-        renderer = o3d.visualization.rendering.OffscreenRenderer(width, height)
-
-        # Scene & Material
-        scene = renderer.scene
-        scene.set_background(np.array(background, dtype=np.float32))
-        mat = o3d.visualization.rendering.MaterialRecord()
-        mat.shader = "defaultUnlit"
-
-        # Add point cloud
-        scene.add_geometry("pcd", pcd, mat)
-
-        # Get bounding box and center
-        bbox = pcd.get_axis_aligned_bounding_box()
-        center = bbox.get_center()
-        center[1] += 100.0
-
-        extent = bbox.get_extent()
-
-        # Compute distance to "zoom"
-        distance = max(extent) * factor
-        angle_rad = np.deg2rad(-45)
-        lookat = np.array(center, dtype=np.float32)
-        eye = lookat + np.array([
-            0,  # X
-            distance * np.sin(angle_rad),  # Y
-            distance * np.cos(angle_rad)  # Z
-        ])
-        up = np.array([0, -1, 0], dtype=np.float32)
-
-        # Setup camera
-        renderer.setup_camera(60.0, lookat, eye, up)
-
-        # Render and return as image
-        img = renderer.render_to_image()
-        img_np = np.asarray(img)
-        img_pil = Image.fromarray(img_np)
-
-        lut = [int((i / 255.0) ** (1 / 1.0) * 255) for i in range(256)]
-        img_gam = img_pil.point(lut * 3)
-
-        enhancer = ImageEnhance.Contrast(img_gam)
-
-        img_enhanced = enhancer.enhance(1.0)
-        return img_enhanced.rotate(180)
-
-    @staticmethod
-    def view_pointcloud():
-        """
-        Load and visualize a sample point cloud using Open3D.
-        """
-        sample_ply_data = o3d.data.PLYPointCloud()
-        pcd = o3d.io.read_point_cloud(sample_ply_data.path)
-
-        o3d.visualization.draw_geometries([pcd],
-                                          zoom=0.3412,
-                                          front=[0.4257, -0.2125, -0.8795],
-                                          lookat=[2.6172, 2.0475, 1.532],
-                                          up=[-0.0694, -0.9768, 0.2024])
+            # Convert to NumPy and plot using matplotlib
+            np_img = np.asarray(img)
+            fig, ax = plt.subplots()
+            ax.axis('off')
+            ax.imshow(np_img)
+            plt.savefig(output_path, format='png', bbox_inches='tight', pad_inches=0)
+            plt.close(fig)
 
     @staticmethod
     def display_point_cloud(data_path, debug_path, show_classes=True, class_column="segment_id"):
@@ -215,6 +293,75 @@ class PointCloudOps:
         vis.destroy_window()
 
     @staticmethod
+    def _render_pointcloud_to_image(pcd, width=1920, height=1080, background=[0, 0, 0, 1], factor=0.5):
+
+        # Create renderer
+        renderer = o3d.visualization.rendering.OffscreenRenderer(width, height)
+
+        # Scene & Material
+        scene = renderer.scene
+        scene.set_background(np.array(background, dtype=np.float32))
+        mat = o3d.visualization.rendering.MaterialRecord()
+        mat.shader = "defaultUnlit"
+
+        # Add point cloud
+        scene.add_geometry("pcd", pcd, mat)
+
+        # Get bounding box and center
+        bbox = pcd.get_axis_aligned_bounding_box()
+        center = bbox.get_center()
+        center[1] += 100.0
+
+        extent = bbox.get_extent()
+
+        # Compute distance to "zoom"
+        distance = max(extent) * factor
+        angle_rad = np.deg2rad(-45)
+        lookat = np.array(center, dtype=np.float32)
+        eye = lookat + np.array([
+            0,  # X
+            distance * np.sin(angle_rad),  # Y
+            distance * np.cos(angle_rad)  # Z
+        ])
+        up = np.array([0, -1, 0], dtype=np.float32)
+
+        # Setup camera
+        renderer.setup_camera(60.0, lookat, eye, up)
+
+        # Render and return as image
+        img = renderer.render_to_image()
+        img_np = np.asarray(img)
+        img_pil = Image.fromarray(img_np)
+
+        lut = [int((i / 255.0) ** (1 / 1.0) * 255) for i in range(256)]
+        img_gam = img_pil.point(lut * 3)
+
+        enhancer = ImageEnhance.Contrast(img_gam)
+
+        img_enhanced = enhancer.enhance(1.0)
+        return img_enhanced.rotate(180)
+
+#-------------------- Visualisation methods for development--------------------------
+
+    @staticmethod
+    def plot_points_nearest_neighbors(las_path):
+        """
+        Plots sorted neighbor distances (2nd nearest) for LAS point cloud.
+        """
+        las = laspy.read(las_path)
+        xyz = np.vstack((las.x, las.y, las.z)).T
+
+        neighbors = NearestNeighbors(n_neighbors=2).fit(xyz)
+        distances, _ = neighbors.kneighbors(xyz)
+
+        distances = np.sort(distances[:, 1])
+        plt.plot(distances)
+        plt.title("K-distance graph")
+        plt.xlabel("Points")
+        plt.ylabel("Distance to 2nd neighbor")
+        plt.show()
+
+    @staticmethod
     def points_to_geojson(points, classes, output_path):
         """
         Converts point cloud to GeoJSON points colored by class.
@@ -238,129 +385,23 @@ class PointCloudOps:
             geojson.dump(fc, f)
 
     @staticmethod
-    def create_geojson_from_las_with_dbscan(las_path, eps=0.5, min_samples=10,
-                                            class_color_map=None, output_geojson_path=None):
-        """
-        Clusters LAS point cloud per class using DBSCAN and outputs GeoJSON polygons.
-        """
-        if class_color_map is None:
-            class_color_map = PointCloudOps.DEFAULT_CLASS_COLOR_MAP
-
-        las = laspy.read(las_path)
-        points = np.vstack((las.x, las.y, las.z)).T
-        classifications = las.classification
-
-        features = []
-
-        for class_id in np.unique(classifications):
-            class_mask = classifications == class_id
-            class_points = points[class_mask]
-
-            if len(class_points) < min_samples:
-                continue
-
-            db = DBSCAN(eps=eps, min_samples=min_samples).fit(class_points)
-            labels = db.labels_
-            n_clusters = len(set(labels)) - (1 if -1 in labels else 0)
-
-            for cluster_id in range(n_clusters):
-                cluster_mask = labels == cluster_id
-                cluster_points = class_points[cluster_mask]
-
-                if len(cluster_points) < 3:
-                    continue
-
-                try:
-                    hull = ConvexHull(cluster_points[:, :2])
-                    polygon = Polygon(cluster_points[hull.vertices][:, :2])
-                except Exception:
-                    continue
-
-                color = class_color_map.get(int(class_id), (255, 255, 255))
-                r, g, b = color
-
-                feature = geojson.Feature(
-                    geometry=polygon,
-                    properties={
-                        "class_id": int(class_id),
-                        "color_r": r,
-                        "color_g": g,
-                        "color_b": b,
-                        "cluster_size": int(len(cluster_points)),
-                    }
-                )
-                features.append(feature)
-
-        feature_collection = geojson.FeatureCollection(features)
-        feature_collection["crs"] = {
-            "type": "name",
-            "properties": {
-                "name": "urn:ogc:def:crs:EPSG::25832"
-            }
-        }
-
-        if output_geojson_path:
-            with open(output_geojson_path, 'w') as f:
-                geojson.dump(feature_collection, f)
-
-        return feature_collection
-
-    @staticmethod
-    def classify_and_color(las_path, output_type, output_path):
-        """
-        Colors LAS file and/or outputs GeoJSON by classification.
-
-        :param las_path: Path to LAS file.
-        :param output_type: 'geojson', 'las', or 'all'.
-        :param output_path: Output file path prefix.
-        """
-        start_time = datetime.datetime.now()
-
-        las = laspy.read(las_path)
-        if not hasattr(las, 'classification'):
-            raise ValueError("LAS file has no 'classification' field.")
-
+    def assign_colors_from_classes(las, class_color_map=DEFAULT_CLASS_COLOR_MAP):
+        """Assign RGB values to LAS points based on class IDs."""
         classes = las.classification
+        unique_classes = np.unique(classes)
+
+        # Prepare RGB array
         colors = np.zeros((len(classes), 3), dtype=np.uint16)
 
-        for cls_id, rgb in PointCloudOps.DEFAULT_CLASS_COLOR_MAP.items():
-            idxs = np.where(classes == cls_id)
-            colors[idxs] = rgb
+        # Assign colors for each class
+        for cls in unique_classes:
+            color = class_color_map.get(int(cls), (255, 255, 255))  # default: white
+            mask = classes == cls
+            colors[mask] = color
 
-        if output_type in ['las', 'all']:
-            las.red = colors[:, 0]
-            las.green = colors[:, 1]
-            las.blue = colors[:, 2]
-            las.write(output_path + ".las")
-            print(f"✅ Colored LAS file written to {output_path}.las")
-
-        if output_type in ['geojson', 'all']:
-            PointCloudOps.create_geojson_from_las_with_dbscan(las_path, output_geojson_path=output_path + ".json")
-            print(f"✅ GeoJSON file written to {output_path}.json")
-
-        if output_type not in ['geojson', 'las', 'all']:
-            raise ValueError("output_type must be 'geojson', 'las' or 'all'")
-
-        elapsed = datetime.datetime.now() - start_time
-        print(f"Processing time: {elapsed.total_seconds():.2f} seconds")
-
-    @staticmethod
-    def plot_points_nearest_neighbors(las_path):
-        """
-        Plots sorted neighbor distances (2nd nearest) for LAS point cloud.
-        """
-        las = laspy.read(las_path)
-        xyz = np.vstack((las.x, las.y, las.z)).T
-
-        neighbors = NearestNeighbors(n_neighbors=2).fit(xyz)
-        distances, _ = neighbors.kneighbors(xyz)
-
-        distances = np.sort(distances[:, 1])
-        plt.plot(distances)
-        plt.title("K-distance graph")
-        plt.xlabel("Points")
-        plt.ylabel("Distance to 2nd neighbor")
-        plt.show()
+        # LAS stores RGB as 16-bit (0–65535); scale 8-bit colors to 16-bit
+        colors = (colors.astype(np.float32) * 256).astype(np.uint16)
+        return colors
 
     @staticmethod
     def assign_polygon_ids(input_geojson_path, output_geojson_path=None):
@@ -393,3 +434,5 @@ class PointCloudOps:
 
         circle_gdf.to_file(output_geojson_path, driver="GeoJSON")
         print(f"✅ Saved {len(circle_gdf)} circle polygons to {output_geojson_path}")
+
+

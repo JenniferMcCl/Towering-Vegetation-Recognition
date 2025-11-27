@@ -25,6 +25,11 @@ from sklearn.cluster import DBSCAN
 from sklearn.neighbors import NearestNeighbors
 import hdbscan
 
+import os
+import glob
+from ld_modules.point_cloud_ops import PointCloudOps
+from joblib import Parallel, delayed
+
 class PlantClusterDetector:
     """
     A toolset for detecting plant clusters in LiDAR (LAS) data,
@@ -226,5 +231,39 @@ class PlantClusterDetector:
 
         return filtered_coords, new_distances, new_indices
 
+    @staticmethod
+    def cluster_all_by_class(input_path, output_path, parallel=True):
+
+        os.makedirs(output_path, exist_ok=True)
+
+        laz_files = sorted(
+            glob.glob(os.path.join(input_path, "*.laz")) +
+            glob.glob(os.path.join(input_path, "*.las"))
+        )
+
+        if not laz_files:
+            print("No LAZ/LAS files found.")
+            return
+
+        if parallel:
+            n_jobs = 16
+            print(f"Running in parallel mode with {n_jobs} workers.")
+            Parallel(n_jobs=n_jobs)(
+                delayed(PlantClusterDetector.cluster_by_class)(p, output_path) for p in laz_files
+            )
+        else:
+            print("Running in sequential mode.")
+            for las_path in laz_files:
+                PlantClusterDetector.cluster_by_class(las_path, output_path)
+
+    @staticmethod
+    def cluster_by_class(las_path, output_path):
+        base_name = os.path.splitext(os.path.basename(las_path))[0].append("_classified")
+        output_path = os.path.join(output_path, base_name)
+        try:
+            PointCloudOps.classify_and_color(las_path, "laz", output_path)
+            print(f"[OK] {base_name}")
+        except Exception as e:
+            print(f"[ERROR] {base_name}: {e}")
 
 
