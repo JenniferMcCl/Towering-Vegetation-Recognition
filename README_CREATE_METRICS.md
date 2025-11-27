@@ -1,6 +1,8 @@
 # Raster Metric Generator
 
-This tool computes RGB-based, Point-Cloud–based, and Vector-based metrics for each tile in a structured remote-sensing dataset. It also rasterizes annotated vector training data.
+This tool computes RGB-based, Point-Cloud–based, and Vector-based metrics for each tile in a structured 
+remote-sensing dataset. It also rasterizes annotated vector training data. All associated modules can be found 
+in the "dl_modules" directory.
 
 ## 1. Overview
 The executable performs four tasks:
