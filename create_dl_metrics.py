@@ -68,8 +68,8 @@ DEFAULT_PC_METRICS = ['count','mean','std','p25','p75','p95','max','density', "h
 # Helper method used to run processes in parallel
 def _process_pair(rgb_geotiff_folder, laz_folder, out_rgb, out_pc, mask_folder, rgb_options, pc_metrics, use_gpu_interp):
     """
-            Rasterizes polygons from GeoJSON files to GeoTIFFs using the resolution and georeferencing
-            of corresponding mask files. Each pixel value encodes <macroclass_id>.<class_id>.
+            Rasterizes polygons from raster pointcloud and GeoJSON files to GeoTIFFs using the resolution and georeferencing
+            of corresponding mask files.
 
             Parameters
             ----------

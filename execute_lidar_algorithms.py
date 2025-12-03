@@ -18,7 +18,7 @@ from helper_executables.raster_operations import NODATA_VALUE
 from ld_modules.las_to_file_creator import LasToFileCreator
 from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.plant_cluster_detector import PlantClusterDetector
-from ld_modules.plant_detector import TreeDetector
+from ld_modules.plant_detector import PlantDetector
 
 NODATA_VALUE = -32768
 DOWNSCALE_FACTOR = 0.2
@@ -57,7 +57,7 @@ def main():
     path_crop_chm_max = experim_output_folder + "1km_542_5929_tree_top_max.geojson"
     path_crop_chm_watershed = experim_output_folder + "1km_542_5929_tree_top_watershed.geojson"
 
-    detector = TreeDetector(
+    detector = PlantDetector(
         resolution=0.5,
         downscale=True,
         min_tree_height=2.0,

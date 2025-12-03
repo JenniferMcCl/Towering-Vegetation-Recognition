@@ -30,7 +30,7 @@ from skimage.morphology import remove_small_objects
 from ld_modules.geotiff_creator import GeoTiffCreator
 from ld_modules.las_to_file_creator import LasToFileCreator
 
-class TreeDetector:
+class PlantDetector:
     def __init__(self, resolution=0.5, downscale = True, min_tree_height=3.0,  max_tree_height=3.0,
                  use_class_filter=False, vegetation_classes={3,4,5}, rgb_nan=-32768):
         """
@@ -185,7 +185,7 @@ class TreeDetector:
 
     def detect_tree_top_by_max(self, chm, transform, output_path, footprint_radius):
         """Detect local maxima as tree tops using maximum filter and create geojsons"""
-        tree_mask = self._get_tree_tops_max(chm)
+        tree_mask = self._get_tree_tops_max(chm, footprint_radius)
 
         rows, cols = np.where(tree_mask)
         geometries = []

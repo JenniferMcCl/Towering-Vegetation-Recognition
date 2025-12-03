@@ -13,7 +13,7 @@
 
 from ld_modules.plant_cluster_detector import PlantClusterDetector
 from ld_modules.polygon_line_creator import PolygonLineCreator
-from ld_modules.plant_detector import TreeDetector
+from ld_modules.plant_detector import PlantDetector
 from ld_modules.point_cloud_ops import PointCloudOps
 
 
@@ -73,7 +73,7 @@ def main():
     # This is to create either a las or geojson file where the points are colored by their given classification
     PointCloudOps.classify_and_color(input_lidar_aoi_crop, 'geojson', output_downs_class_geoj)
 
-    detector = TreeDetector(
+    detector = PlantDetector(
         resolution=0.5,
         min_tree_height=2.0,
         max_tree_height=20.0,
